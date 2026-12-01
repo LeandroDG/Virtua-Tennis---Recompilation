@@ -178,6 +178,11 @@ void aot_ws_tick()
 		for (int k = -1; k <= 5 && !camera; k++)
 			if (k != 2 && (w[k] == FAR_3000 || w[k] == FAR_300))
 				camera = true;
+		// Same camera routine without a far plane in the pool (VT2 replay camera at 0x0C0538FC):
+		// aspect, 65536.0, <pointer>, 360.0
+		constexpr u32 F_65536 = 0x47800000, F_360 = 0x43B40000;
+		if (!camera && w[3] == F_65536 && w[5] == F_360)
+			camera = true;
 		if (!camera)
 			continue;
 		addrspace::write32(a, wide);	// through the bus: write protection re-verifies the page

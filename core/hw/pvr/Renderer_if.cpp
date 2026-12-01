@@ -13,6 +13,8 @@
 #include "network/ggpo.h"
 
 #include <mutex>
+#include <algorithm>
+#include <stb_image_write.h>
 #include <deque>
 
 #ifdef LIBRETRO
@@ -240,6 +242,8 @@ private:
 			}
 		}
 
+		if (renderToScreen)
+			debugDumpFrame();
 		if (!renderToScreen)
 			renderEnd.Set();
 		else if (config::DelayFrameSwapping && fb_w_cur == FB_R_SOF1)
@@ -247,6 +251,45 @@ private:
 
 		//clear up & free data ..
 		FinishRender(taContext);
+	}
+
+	// Debug: VT_DUMP_FRAMES=<frame>,<frame>,... VT_DUMP_DIR=<dir> saves those frames as 1920-wide PNGs
+	void debugDumpFrame()
+	{
+		static std::vector<u32> frames;
+		static std::string dir;
+		static bool init = false;
+		if (!init)
+		{
+			init = true;
+			if (const char *list = getenv("VT_DUMP_FRAMES"))
+				for (const char *p = list; *p; )
+				{
+					char *end;
+					frames.push_back((u32)strtoul(p, &end, 10));
+					p = *end ? end + 1 : end;
+				}
+			dir = getenv("VT_DUMP_DIR") ? getenv("VT_DUMP_DIR") : ".";
+		}
+		if (frames.empty() || std::find(frames.begin(), frames.end(), FrameCount) == frames.end())
+			return;
+		std::vector<u8> data;
+		int w = 1920, h = 0;
+		if (!renderer->GetLastFrame(data, w, h))
+			return;
+		std::string path = dir + "/frame_" + std::to_string(FrameCount) + ".png";
+		stbi_write_png(path.c_str(), w, h, 3, data.data(), w * 3);
+		if (getenv("VT_DUMP_RAM") != nullptr)
+		{
+			// Main RAM (0x0C000000..) as of this frame, for offline analysis
+			extern RamRegion mem_b;
+			std::string ramPath = dir + "/ram_" + std::to_string(FrameCount) + ".bin";
+			if (FILE *f = fopen(ramPath.c_str(), "wb"))
+			{
+				fwrite(&mem_b[0], 1, RAM_SIZE, f);
+				fclose(f);
+			}
+		}
 	}
 
 	void renderFramebuffer(const FramebufferInfo& config)

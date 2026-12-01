@@ -57,6 +57,15 @@ bool mainui_rend_frame()
 	}
 	else
 	{
+		// Debug: VT_LOAD_STATE_AT=<frame> loads the configured savestate slot once at that frame
+		// (after the boot snapshot has been restored, which would overwrite an auto-loaded state)
+		static const u32 loadStateAt = getenv("VT_LOAD_STATE_AT") ? (u32)atoi(getenv("VT_LOAD_STATE_AT")) : 0;
+		static bool stateLoaded = false;
+		if (loadStateAt != 0 && !stateLoaded && FrameCount >= loadStateAt)
+		{
+			stateLoaded = true;
+			gui_loadState(false);
+		}
 		try {
 			if (!emu.render())
 				return false;

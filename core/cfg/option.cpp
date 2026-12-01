@@ -120,7 +120,14 @@ Option<int> RenderResolution("rend.Resolution", 480);
 Option<bool> IntegerScale("rend.IntegerScale", false);
 Option<bool> LinearInterpolation("rend.LinearInterpolation", true);
 Option<bool> VSync("rend.vsync", true);
+#ifdef VNBA_PRODUCT
+// Per-pixel OIT runs out of fragment storage in the Virtua Tennis attract-mode grey/blur effect
+// (many full-screen translucent layers) at high internal resolutions: the last drawn polygons
+// come out as garbage. 1 GB is enough up to 8x (3840 lines).
+Option<int64_t> PixelBufferSize("rend.PixelBufferSize", 1_GB);
+#else
 Option<int64_t> PixelBufferSize("rend.PixelBufferSize", 512_MB);
+#endif
 #ifdef VNBA_PRODUCT
 Option<int> AnisotropicFiltering("rend.AnisotropicFiltering", 4);
 #else

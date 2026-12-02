@@ -7,7 +7,7 @@ Steps (all deterministic for a given ROM, model and GPU):
   2. alphaprep    bleed colours under transparent pixels
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
-  5. install.py   <data>/textures/<game id>/<hash>.png
+  5. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sources keep the original image)
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
 """
 import argparse
@@ -39,7 +39,7 @@ def main():
         run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', prep, '-o', up)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
         images = final
-    run(os.path.join(HERE, 'install.py'), orig, images, a.data)
+    run(os.path.join(HERE, 'install.py'), orig, images, a.data, '--keep-original', 'kyaku')
 
 
 if __name__ == '__main__':

@@ -27,6 +27,10 @@ format (1555 / 565 / 4444). Mipmap chains are stored 4 bytes ahead of their VRAM
 can be bound with or without the mipmap bit, so both hashes are installed. The hash is XXH32 (seed 7) over
 the top mip level (VQ: codebook + indices) XOR the TCW bits 26..31, the same as `TexCache.cpp`.
 
+Upscaler: 4x-UltraSharpV2 gave the cleanest faces, clothes and text of the models tried (Nomos2 ATD/OTF,
+RealWebPhoto v4, FSDedither). VT2's crowd cut-outs (`*kyaku*` sources) keep their original texture: they are
+tiny with dark edges, and upscaling them only sharpened the halos.
+
 ## Validation (attract mode, runtime texture dumps)
 
 - VT2: 2282 images. 224 of 240 dumped hashes are reproduced. The rest are 2 generated 8x8 textures,

@@ -20,6 +20,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         compiler.h
         drawer.cpp
         drawer.h
+        hires_rtt_vk.cpp
+        hires_rtt_vk.h
         pipeline.cpp
         pipeline.h
         quad.cpp

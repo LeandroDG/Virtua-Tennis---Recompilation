@@ -257,8 +257,30 @@ void gui_settings_video()
     			T("Stretch the screen horizontally"), "%d%%");
     	OptionCheckbox(T("Rotate Screen 90°"), config::Rotate90, T("Rotate the screen 90° counterclockwise"));
 #else
-    	OptionCheckbox(T("Widescreen 16:9"), config::Widescreen,
-    			T("Native 16:9 mode: the game camera renders the full wide view (net, players, umpires and crowd included) while the scoreboard keeps its 4:3 proportions.\nTakes effect the next time the game starts."));
+		{
+			// config::Widescreen is overridden while a game runs (aot_boot.cpp): use the mode option
+			extern int aot_ws_mode();
+			const char *modes[] { T("Off (4:3)"), T("Native widescreen"), T("Flycast widescreen") };
+			const int mode = aot_ws_mode();
+			ImGui::PushItemWidth(ImGui::CalcItemWidth() / 2);
+			if (ImGui::BeginCombo(T("Widescreen mode"), modes[mode]))
+			{
+				for (int i = 0; i < (int)std::size(modes); i++)
+				{
+					if (ImGui::Selectable(modes[i], i == mode))
+						config::WidescreenMode = i;
+					if (i == mode)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::PopItemWidth();
+			ImGui::SameLine();
+			ShowHelpMarker(T("Off: the original 4:3 picture.\n"
+					"Native widescreen (recommended): the game cameras render a real wide view shaped like your window or screen (16:9, 16:10, ultrawide), net, players, umpires and crowd included, while the scoreboard keeps its 4:3 proportions.\n"
+					"Flycast widescreen: Flycast's generic hack. It draws what the game leaves outside the 4:3 picture, so objects may pop in or be missing at the sides.\n"
+					"Takes effect the next time the game starts."));
+		}
     	{
     		DisabledScope _(isVulkan(config::RendererType));
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,
@@ -275,6 +297,8 @@ void gui_settings_video()
     		OptionCheckbox(T("Ray-traced shadows"), config::RayTracing,
     				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Restart the game after changing it."));
     	}
+    	OptionCheckbox(T("Hide arcade HUD"), config::HideArcadeHud,
+    			T("Hides the arcade cabinet texts drawn over the game: FREE PLAY, PRESS START BUTTON and the credits.\nThe scoreboard, the power meter and the menus are not affected."));
 #endif
     }
 	if (perPixel)

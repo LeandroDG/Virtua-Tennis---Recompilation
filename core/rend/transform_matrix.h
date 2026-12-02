@@ -83,7 +83,10 @@ private:
 };
 
 void getPvrFramebufferSize(const rend_context& rendCtx, int& width, int& height);
-void getScaledFramebufferSize(const rend_context& rendCtx, int& width, int& height);
+void getScaledFramebufferSize(const rend_context& rendCtx, int& width, int& height, int *rttScale = nullptr);
+// Scale factor of render-to-texture passes copied back to VRAM (RenderToTextureBuffer): a power of two,
+// 1 when the high-resolution copy is off or not supported by the renderer.
+int getRttUpscale(int width, int height);
 float getOutputFramebufferAspectRatio();
 void getDCFramebufferReadSize(const FramebufferInfo& info, int& width, int& height);
 void getWriteFBToVramParams(const rend_context& ctx, glm::ivec2& scaledSize, Rect& finalClip);

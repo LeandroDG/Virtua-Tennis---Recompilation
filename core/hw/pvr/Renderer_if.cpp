@@ -205,7 +205,9 @@ private:
 		// tile clipping is used to calculate framebuffer size in RTT below
 		setTileClipping(taContext->rend);
 		int width, height;
-		getScaledFramebufferSize(taContext->rend, width, height);
+		int rttScale;
+		getScaledFramebufferSize(taContext->rend, width, height, &rttScale);
+		taContext->rend.rttScale = rttScale;
 		taContext->rend.framebufferWidth = width;
 		taContext->rend.framebufferHeight = height;
 		bool renderToScreen = !taContext->rend.isRTT && !config::EmulateFramebuffer;

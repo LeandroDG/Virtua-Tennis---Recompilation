@@ -48,6 +48,33 @@ static void vnbaCountSide(const Vertex *v, u32 count)
 		vnbaSideStrips++;
 }
 void (*vnba_sprite_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
+// Hide arcade HUD (Settings -> Video): the cabinet texts of both games (FREE PLAY, PRESS START
+// BUTTON, credits) are flat 2D primitives drawn in front of everything else at a depth of 10000.
+// Virtua Tennis also prints FREE PLAY with its text layer (depth 1000) on the bottom line.
+// They are collapsed to a point here, so only the picture changes: the game itself runs exactly
+// as with the option off (savestates and netplay are not affected).
+//   VNBA_HIDE_HUD=0|1   overrides the setting
+static void vnbaHideArcadeText(Vertex *v, u32 count)
+{
+	static const char *env = getenv("VNBA_HIDE_HUD");
+	if (!(env != nullptr ? env[0] == '1' : (bool)config::HideArcadeHud))
+		return;
+	const float z = v[0].z;
+	float miny = v[0].y;
+	for (u32 i = 1; i < count; i++)
+	{
+		if (v[i].z != z)
+			return;
+		miny = std::min(miny, v[i].y);
+	}
+	if (std::fabs(z - 10000.f) > 0.5f && !(std::fabs(z - 1000.f) < 0.05f && miny >= 440.f))
+		return;
+	for (u32 i = 1; i < count; i++)
+	{
+		v[i].x = v[0].x;
+		v[i].y = v[0].y;
+	}
+}
 
 #define TACALL DYNACALL
 #ifdef NDEBUG
@@ -680,6 +707,8 @@ private:
 		CurrentPP->count = vd_rc.verts.size() - CurrentPP->first;
 		if (vnbaSideStats && CurrentPP->count > 0)
 			vnbaCountSide(&vd_rc.verts[CurrentPP->first], CurrentPP->count);
+		if (CurrentPP->count > 0)
+			vnbaHideArcadeText(&vd_rc.verts[CurrentPP->first], CurrentPP->count);
 		if (vnba_poly_hook != nullptr && CurrentPP->count > 0)
 			vnba_poly_hook(&vd_rc.verts[CurrentPP->first], CurrentPP->count, CurrentList, CurrentPP);
 
@@ -1230,6 +1259,7 @@ private:
 		}
 
 		update_fz(cv[0].z);
+		vnbaHideArcadeText(cv, 4);
 		if (vnba_sprite_hook != nullptr)
 			vnba_sprite_hook(cv, 4, CurrentList, CurrentPP);
 		if (vnbaSideStats)

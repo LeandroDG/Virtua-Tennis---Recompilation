@@ -21,6 +21,7 @@
 #include "vulkan.h"
 #include "vulkan_renderer.h"
 #include "drawer.h"
+#include "hires_rtt_vk.h"
 #include "hw/pvr/ta.h"
 #include "rend/transform_matrix.h"
 
@@ -46,9 +47,11 @@ void BaseVulkanRenderer::Term()
 	framebufferDrawer.reset();
 	quadPipeline.reset();
 	textureCache.Clear();
+	hiresRttCache.term();
 	fogTexture = nullptr;
 	paletteTexture = nullptr;
 	texCommandPool.Term();
+	hiresRttCache.term();
 	fbCommandPool.Term();
 	framebufferTextures.clear();
 	framebufferTexIndex = 0;
@@ -57,6 +60,20 @@ void BaseVulkanRenderer::Term()
 
 BaseTextureCacheData *BaseVulkanRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 {
+	if (!hiresRttCache.empty())
+	{
+		// Without the VRAM copy (option turned off), passes no longer replace or invalidate the entries
+		if (!config::RenderToTextureBuffer || !config::RttHiRes)
+		{
+			hiresRttCache.clear();
+		}
+		else
+		{
+			Texture *hires = hiresRttCache.get(tsp, tcw, texCommandBuffer);
+			if (hires != nullptr)
+				return hires;
+		}
+	}
 	Texture* tf = textureCache.getTextureCacheData(tsp, tcw, area);
 
 	//update if needed

@@ -69,6 +69,7 @@ RendererOption RendererType;
 Option<bool> UseMipmaps("rend.UseMipmaps", true);
 #ifdef VNBA_PRODUCT
 Option<bool> Widescreen("rend.WideScreen", true);
+Option<int> WidescreenMode("rend.WidescreenMode", -1);
 #else
 Option<bool> Widescreen("rend.WideScreen");
 #endif
@@ -77,12 +78,15 @@ Option<bool> ShowFPS("rend.ShowFPS");
 Option<bool> Fxaa("rend.FXAA");
 Option<bool> SSAO("rend.SSAO");
 Option<bool> RayTracing("rend.RayTracing");
+Option<bool> HideArcadeHud("rend.HideArcadeHud");
 #ifdef VNBA_PRODUCT
 // Virtua Tennis reads its render-to-texture passes back from VRAM (attract mode grey/blur effect)
 Option<bool> RenderToTextureBuffer("rend.RenderToTextureBuffer", true);
 #else
 Option<bool> RenderToTextureBuffer("rend.RenderToTextureBuffer");
 #endif
+// Render the render-to-texture passes copied to VRAM at the internal resolution too (DirectX 11, OpenGL, Vulkan)
+Option<bool> RttHiRes("rend.RttHiRes", true);
 Option<bool> TranslucentPolygonDepthMask("rend.TranslucentPolygonDepthMask");
 Option<bool> ModifierVolumes("rend.ModifierVolumes", true);
 Option<int> TextureUpscale("rend.TextureUpscale2", 1);

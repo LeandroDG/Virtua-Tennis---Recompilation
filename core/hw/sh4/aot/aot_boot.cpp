@@ -128,42 +128,124 @@ std::string aot_boot_snapshot_path(const std::string& game, int region)
 // Every 3D camera of both games is set up from a literal pool holding the far plane (3000, or 300
 // for the player-select cameras), the near plane (0.3) and the aspect ratio 4/3, in various
 // orders (e.g. the VT2 match camera at 0x0C026ED8, plus replay,
-// attract, close-up and menu cameras). Replacing the aspect with 16/9 makes the game project and
-// cull a Hor+ 16:9 view itself (net, crowd and players stay visible at the sides); the renderer
-// then stretches the 4:3 frame to 16:9 and the 2D parts (HUD, menus) are squeezed back to 4:3.
+// attract, close-up and menu cameras). Replacing the aspect with the one of the window or screen
+// (16:9, 16:10, ultrawide...) makes the game project and cull a Hor+ view of that shape itself
+// (net, crowd and players stay visible at the sides); the renderer then stretches the 4:3 frame to
+// it and the 2D parts (HUD, menus) are squeezed back to 4:3.
 // The program area is rescanned every few frames so that pools that are (re)written later are
-// patched too.
-//   VNBA_WS_MODE=stretch|off   (product: Settings -> Video -> Widescreen 16:9)
+// patched too, and so that the view follows window resizes.
+//   VNBA_WS_MODE=stretch|off   (product: Settings -> Video -> Widescreen mode)
+//   VNBA_WS_ASPECT=<w/h>       force the native aspect instead of the window's (e.g. 2.333)
 bool aot_ws_active;
+static int wsGameMode = -1;	// widescreen mode of the running game, -1: no game
 static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 extern void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 
-static bool wsEnabled()
+#ifdef VNBA_PRODUCT
+// The chosen widescreen mode (config::WidescreenMode). Configs saved before that option existed
+// keep what the old Widescreen 16:9 checkbox selected: rend.WideScreen on = native, off = 4:3.
+// config::Widescreen itself can't be read for that, it is overridden while a game runs.
+int aot_ws_mode()
+{
+	if (config::WidescreenMode >= config::WidescreenOff && config::WidescreenMode <= config::WidescreenFlycast)
+		return config::WidescreenMode;
+	bool old = config::loadBool("config", "rend.WideScreen", true);
+	if (config::Settings::instance().hasPerGameConfig())
+		old = config::loadBool(settings.content.gameId, "config.rend.WideScreen", old);
+	return old ? config::WidescreenNative : config::WidescreenOff;
+}
+#endif
+
+// Read each time a game starts (applyGamePatches). 0 off, 1 native, 2 Flycast's generic
+// widescreen, -1 leave config::Widescreen alone (non-product builds, VNBA_WS_MODE=off)
+static int wsMode()
 {
 	if (const char *e = getenv("VNBA_WS_MODE"))
-		return strcmp(e, "stretch") == 0;
+		return strcmp(e, "stretch") == 0 ? 1 : -1;	// "off": leave config::Widescreen as configured
 #ifdef VNBA_PRODUCT
-	static bool requested = config::Widescreen;	// the checkbox selects the native mode
-	return requested;
+	return aot_ws_mode();
 #else
-	return false;
+	return -1;
 #endif
 }
 
 bool vnba_native_widescreen()
 {
-	return wsEnabled();
+	return wsMode() == 1;
 }
 
-void aot_ws_tick()
+// Native widescreen shape, as the horizontal stretch of the 4:3 frame in percent (133: 16:9).
+// The camera aspect is derived from it (4/3 x stretch) so that projection and display match.
+static int wsStretch = 133;
+static u32 wsAspectBits;	// the aspect value written into the camera pools
+
+static int wsTargetStretch()
+{
+	float aspect;
+	static const float forced = getenv("VNBA_WS_ASPECT") ? (float)atof(getenv("VNBA_WS_ASPECT")) : 0.f;
+	if (forced > 0.f)
+		aspect = forced;
+	else if (settings.display.width >= 64 && settings.display.height >= 64)
+		aspect = (float)settings.display.width / settings.display.height;
+	else
+		return wsStretch;	// no usable size (e.g. minimized window): keep the current shape
+	// from 4:3 (nothing to widen) to 32:9 (super ultrawide)
+	aspect = std::clamp(aspect, 4.f / 3.f, 32.f / 9.f);
+	return (int)std::lround(aspect * 75.f);	// aspect / (4/3) * 100
+}
+
+static u32 wsAspectFor(int stretch)
+{
+	const float aspect = 4.f / 3.f * stretch / 100.f;
+	u32 bits;
+	memcpy(&bits, &aspect, 4);
+	return bits;
+}
+
+// An aspect value of a camera pool: the original 4/3, or one written by this code for any window
+// shape (savestates keep the value of the shape they were made with), or the fixed 16/9 of older
+// builds.
+static bool wsIsCameraAspect(u32 bits)
+{
+	if ((bits & 0xFFFFFFF0) == 0x3FAAAAA0)	// ~4/3
+		return true;
+	float f;
+	memcpy(&f, &bits, 4);
+	if (!(f > 1.3f && f < 3.6f))
+		return false;
+	constexpr u32 OLD_16_9 = 0x3FE38E39;
+	return bits == OLD_16_9 || bits == wsAspectFor((int)std::lround(f * 75.f));
+}
+
+// Game closed: the next one decides its mode again
+void aot_ws_unload()
+{
+	aot_ws_active = false;
+	wsGameMode = -1;
+	// no 4:3 squeeze of the 2D layer until the next game decides (BIOS boot frames)
+	extern float vnba_sprite_squeeze;
+	vnba_sprite_squeeze = 1.f;
+	if (vnba_poly_hook == wsPolyHook)
+		vnba_poly_hook = nullptr;
+}
+
+void aot_ws_apply_overrides();
+
+static void wsTick(bool force)
 {
 	static u32 n;
-	if ((n++ & 0x3FFF) != 0)	// ~ every 2 frames
+	if ((n++ & 0x3FFF) != 0 && !force)	// ~ every 2 frames
 		return;
 	constexpr u32 FAR_3000 = 0x453B8000, FAR_300 = 0x43960000;
-	static const float WIDE = getenv("VNBA_WS_ASPECT") ? (float)atof(getenv("VNBA_WS_ASPECT")) : 16.f / 9.f;
-	u32 wide;
-	memcpy(&wide, &WIDE, 4);
+	// follow the window (resize, full screen)
+	const int stretch = wsTargetStretch();
+	if (stretch != wsStretch || wsAspectBits == 0)
+	{
+		wsStretch = stretch;
+		aot_ws_apply_overrides();
+	}
+	const u32 wide = wsAspectFor(wsStretch);
+	wsAspectBits = wide;
 	const AotGameInfo& g = aot_game_info();
 	if (!g.valid)
 		return;
@@ -172,7 +254,7 @@ void aot_ws_tick()
 	for (u32 a = start; a + 12 < end; a += 4)
 	{
 		const u32 *w = (const u32 *)&mem_b[(a - 8) & RAM_MASK];
-		if ((w[2] & 0xFFFFFFF0) != 0x3FAAAAA0)	// ~4/3
+		if (w[2] == wide || !wsIsCameraAspect(w[2]))
 			continue;
 		bool camera = false;
 		for (int k = -1; k <= 5 && !camera; k++)
@@ -184,16 +266,41 @@ void aot_ws_tick()
 	}
 }
 
+void aot_ws_tick()
+{
+	wsTick(false);
+}
+
 extern u32 aot_hook_pc, aot_hook_pc2;
 void aot_run_hook(u32 pc, Sh4Context *ctx)
 {
+}
+
+// Also called after a settings reload (Delete Game Config), which drops the overrides
+void aot_ws_apply_overrides()
+{
+	if (wsGameMode < 0)
+		return;
+	// config::Widescreen is Flycast's generic widescreen: only in that mode
+	config::Widescreen.override(wsGameMode == 2);
+	if (aot_ws_active)
+	{
+		config::ScreenStretching.override(wsStretch);	// native: 4:3 frame -> the window's shape
+		extern float vnba_sprite_squeeze;
+		if (getenv("VNBA_HUD_STRETCH") == nullptr)
+			vnba_sprite_squeeze = 100.f / wsStretch;	// 2D back to 4:3
+	}
 }
 
 static void applyGamePatches()
 {
 	extern float vnba_sprite_squeeze, vnba_sprite_keep_z;
 	extern bool vnba_sprite_fill_edges, vnba_sprite_keep_fullscreen;
-	aot_ws_active = wsEnabled();
+	wsGameMode = wsMode();
+	aot_ws_active = wsGameMode == 1;
+	wsStretch = wsTargetStretch();
+	wsAspectBits = 0;
+	aot_ws_apply_overrides();
 	if (!aot_ws_active)
 	{
 		vnba_sprite_squeeze = 1.f;
@@ -201,16 +308,15 @@ static void applyGamePatches()
 			vnba_poly_hook = nullptr;
 		return;
 	}
-	config::Widescreen.override(false);	// the game now renders the wide view itself
-	config::ScreenStretching.override(133);	// 4:3 frame -> 16:9 display
-	vnba_sprite_squeeze = getenv("VNBA_HUD_STRETCH") ? 1.f : 0.75f;
+	if (getenv("VNBA_HUD_STRETCH") != nullptr)
+		vnba_sprite_squeeze = 1.f;
 	vnba_sprite_fill_edges = getenv("VNBA_2D_NOFILL") == nullptr;
 	vnba_sprite_keep_z = 0.f;
 	vnba_sprite_keep_fullscreen = true;
 	if (getenv("VNBA_HUD_STRETCH") == nullptr)
 		vnba_poly_hook = wsPolyHook;
-	aot_ws_tick();
-	NOTICE_LOG(BOOT, "Native widescreen (16:9 cameras, 4:3 HUD)");
+	wsTick(true);
+	NOTICE_LOG(BOOT, "Native widescreen (%d%% wide cameras, 4:3 HUD)", wsStretch);
 }
 
 static bool writeSnapshot(const std::string& file)
@@ -422,10 +528,14 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	const float z = v[0].z;
 	float minx = v[0].x, maxx = v[0].x, miny = v[0].y, maxy = v[0].y;
+	// The 2D layer is drawn at one literal depth (1.01, 2, 10000...). exactDepth records whether
+	// all depths are exactly equal; it is used for fix 1 below.
+	bool exactDepth = true;
 	for (u32 i = 1; i < count; i++)
 	{
 		if (std::fabs(v[i].z - z) > z * 1e-4f)
 			return;
+		exactDepth = exactDepth && v[i].z == z;
 		minx = std::min(minx, v[i].x);
 		maxx = std::max(maxx, v[i].x);
 		miny = std::min(miny, v[i].y);
@@ -443,9 +553,22 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	}
 	// Flat polygons are 2D: the HUD (constant depth >= 1) and the menus (player select: frames,
-	// boxes and panels at ~0.0025). The 3D scene never produces polygons of constant depth.
+	// boxes and panels at ~0.0025). 3D planes facing the camera can be flat too: see below.
 	if (minx <= 1.f && maxx >= 639.f)
 		return;	// full-screen 2D layer (fade)
+	// Fix 1 - stray triangles and holes in faces (VT2 replay face close-ups, VT1 player select):
+	// small 3D triangles facing the camera have nearly constant depth (spread ~1e-5..2e-4). With
+	// the 1e-4 tolerance alone they were squeezed and moved out of place. Only exactly constant
+	// depth counts as 2D.
+	if (!exactDepth)
+		return;
+	// Fix 2 - VT2 intro player cards jumping sideways: they (and the decorations behind them) are
+	// 3D planes facing the camera whose depths are exactly equal in some frames and 1 ulp apart in
+	// others, so fix 1 alone squeezed them every other frame. The 2D art is point sampled (checked
+	// on the HUD, menus, player select and matches of both games); a flat polygon with a
+	// bilinear-filtered texture is 3D and is never squeezed.
+	if (pp->pcw.Texture && pp->tsp.FilterMode != 0)
+		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;
 }

@@ -263,10 +263,11 @@ void gui_settings_video()
 		{
 			// While the game runs, the native 16:9 mode turns Widescreen off (aot_boot.cpp), so the
 			// checkbox would read unchecked: show and change the saved choice instead.
+			extern bool aot_ws_requested();
 			const bool perGame = config::Settings::instance().hasPerGameConfig();
 			const std::string section = perGame ? settings.content.gameId : "config";
 			const std::string key = perGame ? "config.rend.WideScreen" : "rend.WideScreen";
-			bool wanted = config::loadBool(section, key, config::loadBool("config", "rend.WideScreen", true));
+			bool wanted = aot_ws_requested();
 			if (ImGui::Checkbox(T("Widescreen 16:9"), &wanted))
 				config::saveBool(section, key, wanted);
 			ImGui::SameLine();

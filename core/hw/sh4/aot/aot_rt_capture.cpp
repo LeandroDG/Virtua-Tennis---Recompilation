@@ -28,6 +28,7 @@
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -43,16 +44,19 @@ namespace
 {
 // Per game: the NAOMI library's two draw-model wrappers (reached through its jump table) and the
 // light direction written by its set-light function (view space, towards the light).
+// The library's light block around it: ambient level at -8 (0..1, 1 = no directional light),
+// light colour (RGB, multiplies the material colours) at +0x30.
 // Found in Virtua Tennis 2, then in Virtua Tennis by byte signature (same library code).
 struct GameAddresses
 {
 	const char *game;
 	u32 drawModelA, drawModelB;
 	u32 lightDir;
+	u32 netTsp;		// TSP of the net mesh (translucent, textured), 0: unknown
 };
 constexpr GameAddresses Games[] {
-	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700 },
-	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338 },
+	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700, 0x84082452 },
+	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338, 0 },
 };
 // First 32 bytes of both wrappers (position-independent code, identical in both games)
 constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60, 0x22, 0x4F, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
@@ -67,9 +71,20 @@ FILE *out = nullptr;
 u32 outFrame = 0;
 
 bool rtEnabled = false;
-u32 lastCameraFrame = ~0u;
+// Emulation thread: the camera of the TA list being built, from its draw calls
+RtCamera live;
+bool liveCaptured = false;
+// Latched when the list is handed to the renderer (aot_rt_latch), per rend_context: with threaded
+// rendering the emulation is already building the next list (another camera) while one renders
 std::mutex cameraMutex;
-RtCamera camera;
+RtCamera camera;	// latest latched
+struct LatchedCamera
+{
+	const void *key = nullptr;
+	RtCamera camera;
+};
+LatchedCamera latched[4];
+u32 latchedNext = 0;
 
 struct Init
 {
@@ -97,14 +112,39 @@ float guestFloat(u32 addr)
 	return f;
 }
 
-// World up direction in view space: the models' vertical axis, median over a frame's draw calls
-std::vector<float> upSamples[3];
-u32 upFrame = ~0u;
+// World up direction in view space: the models' vertical axis. The largest group of draw calls
+// that agree (within ~2.5 deg) is the static world (court, stands, chairs); players' limbs are
+// rotated. Without such a group (e.g. close-ups) the previous direction is kept.
+std::vector<std::array<float, 3>> upSamples;
+std::array<float, 3> lastUp {};
+bool lastUpValid = false;
 
-float median(std::vector<float>& v)
+u32 estimateUp(std::array<float, 3>& up)
 {
-	std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-	return v[v.size() / 2];
+	size_t best = 0, bestCount = 0;
+	for (size_t i = 0; i < upSamples.size(); i++)
+	{
+		size_t count = 0;
+		for (const auto& b : upSamples)
+			if (upSamples[i][0] * b[0] + upSamples[i][1] * b[1] + upSamples[i][2] * b[2] > 0.999f)
+				count++;
+		if (count > bestCount)
+		{
+			bestCount = count;
+			best = i;
+		}
+	}
+	if (bestCount < 3)
+		return 0;
+	up = {};
+	for (const auto& b : upSamples)
+		if (upSamples[best][0] * b[0] + upSamples[best][1] * b[1] + upSamples[best][2] * b[2] > 0.999f)
+			for (int k = 0; k < 3; k++)
+				up[k] += b[k];
+	const float len = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+	for (int k = 0; k < 3; k++)
+		up[k] /= len;
+	return (u32)bestCount;
 }
 
 // XMTRX rows: w = r0.p, x*w = r1.p, y*w = r2.p with r1 = fx*X + cx*r0, r2 = fy*Y + cy*r0
@@ -134,47 +174,31 @@ void updateCamera(const Sh4Context *ctx)
 		return;
 
 	// model y axis in view space (x right, y down, w forward)
-	if (upFrame != FrameCount)
-	{
-		if (upSamples[0].size() >= 3)
-		{
-			float up[3] = { median(upSamples[0]), median(upSamples[1]), median(upSamples[2]) };
-			const float len = std::sqrt(dot(up, up));
-			if (len > 0.5f)
-			{
-				std::lock_guard<std::mutex> _(cameraMutex);
-				for (int k = 0; k < 3; k++)
-					camera.up[k] = up[k] / len;
-				camera.upValid = true;
-			}
-		}
-		for (auto& s : upSamples)
-			s.clear();
-		upFrame = FrameCount;
-	}
 	{
 		float ax[3] = { X[1] / fx, Y[1] / fy, r[0][1] };
 		const float len = std::sqrt(dot(ax, ax));
 		if (len > 1e-6f)
 		{
 			const float sign = ax[1] > 0.f ? -1.f : 1.f;	// up is towards the top of the screen
-			for (int k = 0; k < 3; k++)
-				upSamples[k].push_back(sign * ax[k] / len);
+			upSamples.push_back({ sign * ax[0] / len, sign * ax[1] / len, sign * ax[2] / len });
 		}
 	}
-	if (lastCameraFrame == FrameCount)
+	if (liveCaptured)
 		return;
-	std::lock_guard<std::mutex> _(cameraMutex);
-	camera.fx = fx;
-	camera.fy = fy;
-	camera.cx = cx;
-	camera.cy = cy;
+	// projection and light: from the list's first 3D draw call
+	live.fx = fx;
+	live.fy = fy;
+	live.cx = cx;
+	live.cy = cy;
 	// the library's light vector is (x, y up, z forward): convert to (x, y down, w forward)
-	camera.light[0] = guestFloat(gameAddr->lightDir);
-	camera.light[1] = -guestFloat(gameAddr->lightDir + 4);
-	camera.light[2] = guestFloat(gameAddr->lightDir + 8);
-	camera.valid = true;
-	lastCameraFrame = FrameCount;
+	live.light[0] = guestFloat(gameAddr->lightDir);
+	live.light[1] = -guestFloat(gameAddr->lightDir + 4);
+	live.light[2] = guestFloat(gameAddr->lightDir + 8);
+	live.ambient = guestFloat(gameAddr->lightDir - 8);
+	for (int k = 0; k < 3; k++)
+		live.lightColor[k] = guestFloat(gameAddr->lightDir + 0x30 + k * 4);
+	live.valid = true;
+	liveCaptured = true;
 }
 }
 
@@ -241,7 +265,7 @@ void parseSignatures(const char *list)
 }
 }
 
-void aot_rt_frame(bool rayTracing)
+void aot_rt_frame(bool rayTracing, const void *key)
 {
 	// Virtua Tennis 2: star shadows of the chairs, umpire chair and ball boys, net and ball boy
 	// shadows (that blending is also used by logos and light glows), player shadows
@@ -272,13 +296,18 @@ void aot_rt_frame(bool rayTracing)
 		if (!envOverride)
 			dropSignatures = game == "vtenis2c" ? vt2Shadows : game == "vtennis" ? vt1Shadows : std::vector<PolySignature>();
 	}
-	dropBakedShadows = (rayTracing ? aot_rt_camera().valid : envList != nullptr) && !dropSignatures.empty();
+	dropBakedShadows = (rayTracing ? aot_rt_camera(key).valid : envList != nullptr) && !dropSignatures.empty();
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)
 	{
 		prevPolyHook = vnba_poly_hook;
 		vnba_poly_hook = rtPolyHook;
 	}
+}
+
+bool aot_rt_is_net(u32 tsp)
+{
+	return rtEnabled && gameAddr->netTsp != 0 && tsp == gameAddr->netTsp;
 }
 
 bool aot_rt_enable(bool enable)
@@ -304,9 +333,9 @@ bool aot_rt_enable(bool enable)
 	rtEnabled = enable;
 	{
 		std::lock_guard<std::mutex> _(cameraMutex);
-		camera.valid = false;
-		camera.upValid = false;
-		lastCameraFrame = ~0u;
+		camera = RtCamera();
+		for (LatchedCamera& l : latched)
+			l = LatchedCamera();
 	}
 	if (enable)
 	{
@@ -322,9 +351,42 @@ bool aot_rt_enable(bool enable)
 	return enable;
 }
 
-RtCamera aot_rt_camera()
+void aot_rt_latch(const void *key)
+{
+	if (!rtEnabled)
+		return;
+	RtCamera cam = live;
+	cam.valid = liveCaptured;
+	std::array<float, 3> up;
+	cam.upAgreeing = estimateUp(up);
+	if (cam.upAgreeing != 0)
+	{
+		lastUp = up;
+		lastUpValid = true;
+	}
+	for (int k = 0; k < 3; k++)
+		cam.up[k] = lastUp[k];
+	cam.upValid = lastUpValid;
+	upSamples.clear();
+	liveCaptured = false;
+
+	std::lock_guard<std::mutex> _(cameraMutex);
+	camera = cam;
+	latched[latchedNext] = { key, cam };
+	latchedNext = (latchedNext + 1) % std::size(latched);
+}
+
+RtCamera aot_rt_camera(const void *key)
 {
 	std::lock_guard<std::mutex> _(cameraMutex);
+	// newest first: the renderer's contexts are reused
+	if (key != nullptr)
+		for (u32 i = 1; i <= std::size(latched); i++)
+		{
+			const LatchedCamera& l = latched[(latchedNext + std::size(latched) - i) % std::size(latched)];
+			if (l.key == key)
+				return l.camera;
+		}
 	return camera;
 }
 

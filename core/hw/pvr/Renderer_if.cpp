@@ -214,7 +214,7 @@ private:
 			retro_resize_renderer(taContext->rend.framebufferWidth, taContext->rend.framebufferHeight,
 					getOutputFramebufferAspectRatio());
 #endif
-		aot_rt_frame(config::RayTracing);
+		aot_rt_frame(config::RayTracing, &taContext->rend);
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Process");
 			try {
@@ -544,6 +544,8 @@ void rend_start_render()
 
 	if (ctx == nullptr)
 		return;
+	// ray tracing: the camera of this list (the next one may be built while this one renders)
+	aot_rt_latch(&ctx->rend);
 
 	FillBGP(ctx);
 

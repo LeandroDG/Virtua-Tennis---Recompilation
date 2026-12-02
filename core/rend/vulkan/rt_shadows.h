@@ -22,12 +22,16 @@
 #include <vector>
 
 struct rend_context;
+struct PolyParam;
 
 // Ray-traced shadows (rend.RayTracing), Vulkan ray queries.
 // The PVR only receives screen x/y and 1/w per vertex. With the game's projection (taken from its
 // draw calls, see aot_rt_capture.cpp) the frame's opaque triangles are rebuilt in view space and
 // put in an acceleration structure; then, for every pixel, the view-space position is rebuilt from
 // the depth buffer and a ray is cast towards the game's light.
+// The same acceleration structure also gives ambient occlusion and one bounce of light: pass 1
+// (about 1080p) writes a multiplier (shadow, AO) and an additive colour (bounce), pass 2 upsamples
+// them onto the frame.
 // Runs between the two halves of the split render pass (see VulkanSSAO).
 class VulkanRTShadows
 {
@@ -35,25 +39,32 @@ public:
 	// The option is on and the device and the game support it
 	static bool active();
 
+	// A translucent polygon lying flat on a horizontal surface (court lines, logos, marks). The
+	// drawer draws them before the ray tracing pass so that shadows darken them too.
+	static bool isGroundDecal(const rend_context& ctx, const PolyParam& pp);
+
 	void term();
 	// Outside a render pass: color in eColorAttachmentOptimal, depth in eDepthStencilReadOnlyOptimal.
 	// viewportMatrix maps PVR screen coordinates to the render target's pixels.
-	void apply(vk::CommandBuffer cmdBuffer, vk::ImageView colorView, vk::ImageView depthView, const vk::Extent2D& extent,
-			const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager);
+	// colorImage (sampled usage) is read for the bounce light; without it the bounce is off.
+	void apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, vk::ImageView colorView, vk::ImageView depthView,
+			const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager);
 
 private:
 	bool init();
-	void createShadowImage(u32 width, u32 height);
+	void createShadowImages(u32 width, u32 height);
 
 	bool initDone = false;
 	bool failed = false;
-	vk::UniqueRenderPass renderPass;		// color *= shadow
-	vk::UniqueRenderPass shadowRenderPass;	// R8 shadow factor
+	vk::UniqueRenderPass renderPass;		// color = color * mul + add
+	vk::UniqueRenderPass shadowRenderPass;	// mul and add at reduced resolution
 	vk::UniqueDescriptorSetLayout descSetLayout;
 	vk::UniquePipelineLayout pipelineLayout;
-	vk::UniquePipeline pipeline;			// upsample + multiply
+	vk::UniquePipeline pipeline;			// upsample, multiply
+	vk::UniquePipeline addPipeline;			// upsample, add
 	vk::UniquePipeline shadowPipeline;		// ray queries
-	std::unique_ptr<FramebufferAttachment> shadowImage;
+	std::unique_ptr<FramebufferAttachment> mulImage;
+	std::unique_ptr<FramebufferAttachment> addImage;
 	vk::UniqueFramebuffer shadowFramebuffer;
 	vk::UniqueSampler sampler;
 	vk::UniqueDescriptorPool descPool;

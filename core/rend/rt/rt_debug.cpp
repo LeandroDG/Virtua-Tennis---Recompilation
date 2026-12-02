@@ -67,7 +67,7 @@ void debugCapture(const rend_context& ctx)
 		return;
 
 	// the projection captured from the game's draw calls when ray tracing follows them
-	const RtCamera cam = aot_rt_camera();
+	const RtCamera cam = aot_rt_camera(&ctx);
 	const float fx = envFloat("VNBA_RT_FX", cam.valid ? cam.fx : readGuestFloat(VT2_FX_ADDR));
 	const float fy = envFloat("VNBA_RT_FY", cam.valid ? cam.fy : readGuestFloat(VT2_FY_ADDR));
 	const float cx = envFloat("VNBA_RT_CX", cam.valid ? cam.cx : 320.f);

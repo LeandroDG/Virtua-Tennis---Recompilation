@@ -199,7 +199,9 @@ void Drawer::DrawSorted(const vk::CommandBuffer& cmdBuffer, const std::vector<So
 	CommandBufferDebugScope _(cmdBuffer, "DrawSorted", scopeColor);
 
 	for (u32 idx = first; idx < last; idx++)
-		DrawPoly(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr[polys[idx].polyIndex], polys[idx].first, polys[idx].count);
+		// (count 0: already drawn, see the ground decals in Draw())
+		if (rendContext->global_param_tr[polys[idx].polyIndex].count != 0)
+			DrawPoly(cmdBuffer, ListType_Translucent, true, rendContext->global_param_tr[polys[idx].polyIndex], polys[idx].first, polys[idx].count);
 	if (multipass && config::TranslucentPolygonDepthMask)
 	{
 		// Write to the depth buffer now. The next render pass might need it. (Cosmic Smash)
@@ -392,6 +394,20 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
 		DrawList(cmdBuffer, ListType_Opaque, false, rendContext->global_param_op, previous_pass.op_count, current_pass.op_count);
 		DrawList(cmdBuffer, ListType_Punch_Through, false, rendContext->global_param_pt, previous_pass.pt_count, current_pass.pt_count);
 		DrawModVols(cmdBuffer, previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count);
+		if (render_pass + 1 == (int)rendContext->render_passes.size() && ssaoPending && VulkanRTShadows::active())
+		{
+			// Court lines and other translucent decals on the ground: drawn now so that the
+			// ray-traced shadows darken them, and skipped later (count = 0)
+			for (u32 i = previous_pass.tr_count; i < current_pass.tr_count; i++)
+			{
+				PolyParam& pp = rendContext->global_param_tr[i];
+				if (pp.count > 2 && VulkanRTShadows::isGroundDecal(*rendContext, pp))
+				{
+					DrawPoly(cmdBuffer, ListType_Translucent, false, pp, pp.first, pp.count);
+					pp.count = 0;
+				}
+			}
+		}
 		if (render_pass + 1 == (int)rendContext->render_passes.size() && SplitForSSAO())
 		{
 			// New render pass instance after the occlusion pass: rebind the frame state
@@ -565,7 +581,7 @@ bool TextureDrawer::SplitForSSAO()
 {
 	if (!ssaoPending)
 		return false;
-	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], rttColorView,
+	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], vk::Image(), rttColorView,
 			depthAttachment->GetImageView(), vk::Extent2D(width, height));
 	return true;
 }
@@ -574,7 +590,7 @@ void TextureDrawer::EndRenderPass()
 {
 	if (ssaoPending)
 		// The second half sets the final layouts
-		resumeAfterSSAO(false, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], rttColorView,
+		resumeAfterSSAO(false, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], vk::Image(), rttColorView,
 				depthAttachment->GetImageView(), vk::Extent2D(width, height));
 	currentCommandBuffer.endRenderPass();
 
@@ -788,7 +804,8 @@ bool ScreenDrawer::SplitForSSAO()
 {
 	if (!ssaoPending)
 		return false;
-	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], colorAttachments[GetCurrentImage()]->GetImageView(),
+	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()],
+			config::EmulateFramebuffer ? vk::Image() : colorAttachments[GetCurrentImage()]->GetImage(), colorAttachments[GetCurrentImage()]->GetImageView(),
 			depthAttachment->GetImageView(), viewport);
 	return true;
 }
@@ -799,7 +816,8 @@ void ScreenDrawer::EndRenderPass()
 		return;
 	if (ssaoPending)
 		// The second half sets the final layouts
-		resumeAfterSSAO(false, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], colorAttachments[GetCurrentImage()]->GetImageView(),
+		resumeAfterSSAO(false, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()],
+			config::EmulateFramebuffer ? vk::Image() : colorAttachments[GetCurrentImage()]->GetImage(), colorAttachments[GetCurrentImage()]->GetImageView(),
 				depthAttachment->GetImageView(), viewport);
 	currentCommandBuffer.endRenderPass();
 	if (emulateFramebuffer)

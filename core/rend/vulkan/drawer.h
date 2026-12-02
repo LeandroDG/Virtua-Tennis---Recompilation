@@ -265,15 +265,18 @@ protected:
 	virtual bool SplitForSSAO() { return false; }
 	// The depth buffer must be readable
 	static bool PostOpaquePassWanted() { return config::SSAO || config::RayTracing; }
-	void resumeAfterSSAO(bool applyAO, vk::RenderPass after, vk::Framebuffer framebuffer, vk::ImageView colorView,
+	// colorImage: the color attachment if it can be sampled (ray-traced bounce light)
+	void resumeAfterSSAO(bool applyAO, vk::RenderPass after, vk::Framebuffer framebuffer, vk::Image colorImage, vk::ImageView colorView,
 			vk::ImageView depthView, const vk::Extent2D& extent)
 	{
 		ssaoPending = false;
 		currentCommandBuffer.endRenderPass();
-		if (applyAO && config::SSAO)
+		// ray tracing has its own ambient occlusion
+		const bool rayTracing = applyAO && VulkanRTShadows::active();
+		if (applyAO && config::SSAO && !rayTracing)
 			ssao.apply(currentCommandBuffer, colorView, depthView, extent, commandPool);
-		if (applyAO && VulkanRTShadows::active())
-			rtShadows.apply(currentCommandBuffer, colorView, depthView, extent, *rendContext, matrices.GetViewportMatrix(), commandPool);
+		if (rayTracing)
+			rtShadows.apply(currentCommandBuffer, colorImage, colorView, depthView, extent, *rendContext, matrices.GetViewportMatrix(), commandPool);
 		currentCommandBuffer.beginRenderPass(vk::RenderPassBeginInfo(after, framebuffer, vk::Rect2D({ 0, 0 }, extent)), vk::SubpassContents::eInline);
 		currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)extent.width, (float)extent.height, 1.0f, 0.0f));
 		currentCommandBuffer.setScissor(0, baseScissor);

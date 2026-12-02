@@ -24,17 +24,29 @@ struct RtCamera
 	float fx = 0.f, fy = 0.f, cx = 0.f, cy = 0.f;
 	// light direction in the same view space (x right, y down, w forward), towards the light
 	float light[3] {};
+	// the game's vertex lighting: intensity = ambient + max(0, dot(normal, light)), times the light
+	// colour. ambient 1 means no directional light.
+	float ambient = 1.f;
+	float lightColor[3] { 1.f, 1.f, 1.f };
 	// world up direction in the same view space
 	float up[3] {};
 	bool upValid = false;
+	// draw calls of this frame that agree with up (0: kept from an earlier frame)
+	u32 upAgreeing = 0;
 	bool valid = false;
 };
 
 // Starts following the running game's draw calls (Virtua Tennis and Virtua Tennis 2).
 // Returns false if the game isn't supported.
 bool aot_rt_enable(bool enable);
-// Latest camera data. Thread-safe snapshot.
-RtCamera aot_rt_camera();
+// Emulation thread, when a TA list is handed to the renderer: keeps the camera of that list's
+// draw calls for key (the list's rend_context)
+void aot_rt_latch(const void *key);
+// Camera data of the list rendered from key, or the latest one. Thread-safe snapshot.
+RtCamera aot_rt_camera(const void *key = nullptr);
 // Called by the renderer every frame (render thread, before the TA is parsed): drops the game's
 // baked shadow polygons while ray-traced shadows are on
-void aot_rt_frame(bool rayTracing);
+// (key: the list's rend_context, see aot_rt_latch)
+void aot_rt_frame(bool rayTracing, const void *key);
+// The polygon (translucent list, by TSP) is the court net: a partial shadow caster
+bool aot_rt_is_net(u32 tsp);

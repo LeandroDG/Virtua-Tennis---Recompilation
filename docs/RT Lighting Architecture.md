@@ -1,0 +1,185 @@
+# Ray-traced lighting: architecture
+
+Status: proposal (2026-12-02). Applies to the Vulkan ray-query path (`core/rend/vulkan/rt_shadows.cpp`,
+`core/hw/sh4/aot/aot_rt_capture.cpp`, `core/rend/rt/`).
+
+## Where we are
+
+The game is rasterized as always (its own vertex lighting and baked shadows). A ray-query pass at
+~1080p then computes two screen layers that are applied over the game's image:
+
+- `mul` (multiplied): sun shadows, floodlight shadows, AO, contact shadows, the net's shadow;
+- `add` (added): bounce light from screen colours, floodlight beams in the air, neon/lamp light.
+
+Each effect grew its own code: its own light representation (push constants for the sun, a fixed
+array for floodlights, another for beams, a triangle list for emitters), its own sampling (Bayer
+cone rotation, hash RNG + reservoir), its own visibility query and its own per-game constants in C++
+(`FloodlitCourts[]`, `aot_rt_emitter()`'s table, the baked-shadow signature lists, the light-pool
+drop). This does not scale to more stages, to materials, nor to a relighting or path-traced mode.
+
+## Goals
+
+1. Everything stage-specific is **data** (a scene config), not code.
+2. One light model, one sampling path, one visibility function, one denoiser, shared by every effect
+   and by the future modes.
+3. The current look is preserved by the refactor (pixel diff ~0 on the reference captures).
+4. Modes are integrators over the same scene: **overlay** (today), **relight** (G-buffer + materials,
+   direct light + reflections), **path** (multi-bounce). Only the integrator and its inputs change.
+
+## 1. Scene config (data)
+
+A JSON file per game, compiled in as a resource and overridable from the data folder
+(`data/rt/<game>.json`, read at game start; `VNBA_RT_SCENE=<file>` for tests). Keys are polygon
+signatures (TSP, TCW, list, optional colour/size filters), matching what `rtPolyHook` already sees.
+
+```json
+{
+  "game": "vtenis2c",
+  "stageAddr": "0x0C172FB4",             // u32 stage/court id
+  "polygons": {                           // roles by signature, for all stages
+    "net":       { "tsp": "9400225b", "tcw": "d0101d5c" },
+    "netTape":   { "tsp": "2008a45b", "tcw": "c8101f08", "list": "opaque" },
+    "bakedShadow": [ { "tsp": "941324e4" }, { "tsp": "941804c0", "darkPacked": true }, ... ]
+  },
+  "stages": {
+    "default": { "sun": "game" },
+    "4": {
+      "name": "Tokyo final (night)",
+      "frame": "net",                     // the court frame: net centre on the ground, x along the net
+      "sun": "bodies",                    // game light kept only for self-shadowing bodies (or "off")
+      "lights": [
+        { "type": "spot", "pos": [152, 175, 165], "mirror": "xy", "baked": true, "share": 0.25,
+          "radius": 7.5 }
+      ],
+      "emitters": [
+        { "tsp": "200ca45b", "tcw": "c81a4d00", "list": "opaque", "color": [0.35, 1, 0.35],
+          "intensity": 3, "reach": 60 },
+        { "tsp": "8409a464", "tcw": "c8159800", "color": [1, 0.92, 0.78], "intensity": 3, "reach": 70 }
+      ],
+      "drop": [ { "tsp": "9401a45b", "tcw": "d0150300", "why": "painted light pools" } ],
+      "media": { "density": 0.01, "beams": [
+        { "from": [350, 417, 132], "mirror": "xy", "halfAngle": 5,
+          "aim": [[-30, -60, 0], [30, -50, 0], [30, 60, 0]] } ] },
+      "materials": [                       // used by relight/path only
+        { "tsp": "2008a45b", "tcw": "c8188a00", "name": "umpire chair", "roughness": 0.4, "metal": 0.8 },
+        { "tsp": "200ca45b", "tcw": "c81a4d00", "name": "neon", "emission": [0.35, 1, 0.35] }
+      ]
+    }
+  }
+}
+```
+
+`baked: true` means the light is already in the game's image (sun, floodlights the game baked
+shadows for): in overlay mode its occlusion *removes* its share (`mul`). `baked: false` lights (neon,
+lamps, beams) are not in the image: their unoccluded contribution is *added* (`add`, times the
+pixel's colour as albedo proxy). In relight/path modes every light simply adds, over the unlit
+albedo.
+
+## 2. Runtime scene (CPU, per frame)
+
+`RtScene` (new, `core/rend/rt/rt_scene.{h,cpp}`, renderer-agnostic):
+
+- loads/caches the config, resolves the stage from RAM each frame;
+- resolves the frame (`"net"`, later others) and places the lights in view space;
+- classifies polygons once per frame by signature: casters, net, drop, emitters, material id;
+- emits one GPU light buffer:
+
+```
+struct GpuLight {            // 64 bytes
+  vec4 posType;              // xyz position (or direction), w: type (DIRECTIONAL, POINT, SPOT, TRIANGLE)
+  vec4 dirAngle;             // spot axis, w: cos outer angle (triangle: edge 1)
+  vec4 colorFlags;           // rgb intensity, w: flags (BAKED, SHADES_BODIES, ...)
+  vec4 params;               // x radius/size, y reach, z share (baked), w cos inner angle (triangle: edge 2 in a 2nd vec4)
+};
+```
+
+Area emitters are one `TRIANGLE` light per triangle (same buffer). The game's directional light is
+light 0 when the stage keeps it. `aot_rt_capture` keeps only what needs the emulation thread
+(camera, game light, the poly hook's drop/classify decisions driven by `RtScene`).
+
+## 3. GPU library (shared GLSL, one include)
+
+- `rng`: blue-noise sequences (a small spatio-temporal blue-noise texture, per-pixel offset by frame),
+  replacing the Bayer rotation and the hash RNG.
+- `LightSample sampleLight(int i, vec3 P, vec3 n, vec2 u)`: direction, distance, unshadowed
+  contribution and pdf for any light type (cone jitter for directional/spot = soft shadows, point on
+  triangle for area lights).
+- `int pickLight(vec3 P, vec3 n, float u, out float pdf)`: weighted selection over all lights
+  (reservoir sampling by unshadowed contribution); small counts can loop all lights instead.
+- `float visibility(vec3 o, vec3 d, float tMin, float tMax, uint flags)`: one ray query, opaque
+  casters plus the net's alpha transmission (today's `blockedFraction` + `netTransmission` merged).
+- Integrators, one per mode, built only from the above:
+  - `overlay`: for each pixel N light samples; baked lights accumulate lost share into `mul`,
+    unbaked lights accumulate radiance into `add`; AO/contact stay as today;
+  - `media`: ray-marched single scattering through spot cones, using `sampleLight` + `visibility`;
+  - `relight` (later): G-buffer albedo/normal/material, BRDF evaluation, reflections via one
+    `traceClosest` + a hit-shading call;
+  - `path` (later): the same per bounce, with Russian roulette.
+
+## 4. Denoiser (one pipeline, every layer)
+
+Signal = the layers before applying them (shadow/irradiance, not albedo).
+
+1. Low-res noisy layers from the integrator (1-4 samples per light type).
+2. Spatial edge-aware filter (à-trous, 3-4 iterations, weights on depth, normal and the
+   ground/horizontal class, the same rules the upsample already uses).
+3. Temporal accumulation (step 2 of this plan): reproject with the frame-to-frame camera motion,
+   derived from the static world's draw-call matrices (the court is rigid), reject on depth/normal
+   mismatch, ~10-30 frame history. Required by `path`.
+4. The existing depth-aware upsample to full resolution, then `color * mul + add`.
+
+## 5. Levels and modes
+
+`rend.RayTracingLevel` stays cumulative: 5 = scene lights (stage floodlights, emitters), 6 = media
+(beams). Relight and path are separate modes later (`rend.RayTracingMode`), reusing the same scene,
+library and denoiser.
+
+## Review (Fable, 2026-12-02) and the changes it brings
+
+- **World space, not view space only.** The draw hook already sees the model pointer (r4) and the
+  model-to-screen matrix per draw call, and finds the static world group for `up`. Latch per draw
+  call (model pointer, matrix, TA range) with the camera: a real court frame from the static
+  group's matrix (no net-PCA sign ambiguity, lights stay when the net leaves view), rigid motion
+  vectors (temporal denoise), a static/dynamic split, and identification by model pointer.
+- **Only submitted geometry exists** (off-screen models are culled): static emitters and lights
+  are declared in the court frame in the config, not built from on-screen triangles; camera-facing
+  glow sprites are not light sources.
+- **Light x receiver class.** What a baked light removes and how it is traced (share or
+  `ambient/(ambient+n.l)`, tMin/tMax, cone, terminator fade) depends on the receiver (ground,
+  bodies): per light and class parameters in the config/light buffer.
+- **Two light arrays**: analytic lights (directional, point, spot, rect/tube: few, loop all) and,
+  only if needed later, emitter primitives. Neon bars become tube/rect lights fitted on the CPU:
+  analytic unshadowed irradiance times a stratified visibility ratio (noise only in visibility).
+  No generic `pickLight` / ReSTIR for now.
+- **Merged visibility**: one ray query with the net as non-opaque candidates (today two).
+- **HDR layers** (RGBA16F) and a separate guide buffer (horizontal class, net strength) instead of
+  packing them into alpha.
+- **Thread split**: the stage and its lights are resolved on the emulation thread at latch and
+  travel with the frame's snapshot.
+- **Matcher**: masks, list/PCW, colour and size predicates, later model pointer or texture hash
+  (TCW holds a VRAM address that may move). JSON without comments.
+- **Denoiser**: temporal accumulation first (short history, neighbourhood clamp, reset on cuts,
+  per-frame seeds), then a recurrent blur (radius by history length) instead of multi-pass à-trous;
+  plane-distance weights. Beams, the colour multiply and the full-res net pass stay out of it.
+  Beams at quarter resolution.
+- **Relight albedo**: force the library's ambient to 1 (no directional light) so the game itself
+  rasterizes material x texture, and capture model normals at the draw hook. Materials need a
+  `lit: baked` flag for textures with painted lighting (stadiums). Translucents, glows and HUD
+  composite after lighting; linear colour, HDR, tonemap.
+- **Performance**: 16 contact rays and the beams are the big costs; pool the per-frame buffers and
+  keep a persistent static BLAS once world space exists.
+
+## Plan
+
+0. Draw-call capture: per-draw model pointer + matrix latched with the frame; court frame from the
+   static world; motion vectors.
+1. Scene config + `RtScene` (rich matcher, light x receiver classes), HDR layers + guide buffer,
+   one visibility function; port sun, floodlights, beams, drops and baked-shadow lists. Same look,
+   same RNG (reference captures).
+2. Analytic emitters (tube/rect neon) declared in the court frame.
+3. Temporal accumulation, then recurrent blur (fixes the grain).
+4. Relight mode (ambient forced to 1, model normals, materials).
+5. Path mode (later).
+
+Budget (RTX class GPU, ~1080p internal): overlay today ~1-2 ms; target with 4 floodlights + area
+lights + media + denoise <= 4 ms; relight ~4-6 ms; path needs accumulation and is a quality mode.

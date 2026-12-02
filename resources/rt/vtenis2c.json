@@ -1,0 +1,57 @@
+{
+	"comment": "Virtua Tennis 2: ray-traced lighting scene. Polygons are matched by their PVR TSP/TCW words (hex). Positions are in the court frame (x along the net, y along the court from the net, z up), in view-space units (~10 per metre). See docs/RT Lighting Architecture.md.",
+	"game": "vtenis2c",
+	"stageAddr": "0x0C172FB4",
+	"stageNames": { "0": "clay", "1": "hard", "2": "hard (OPEL)", "3": "grass", "4": "Tokyo rooftop final (night)" },
+	"render": {
+		"shadowRaysPerLight": 2,
+		"bodyConeRadius": 0.25,
+		"bodyShadowStrength": 0.6,
+		"keepBallShadow": false
+	},
+	"polygons": {
+		"net": { "tsp": "9400225b", "tcw": "d0101d5c" },
+		"netTape": { "tsp": "2008a45b", "tcw": "c8101f08" },
+		"bakedShadowsNeedUserClip": true,
+		"bakedShadows": [
+			{ "tsp": "941324e4", "what": "star shadows of the chairs, umpire chair and ball boys" },
+			{ "tsp": "941804c0", "darkPacked": true, "what": "net and ball boy shadows (the blending is also used by logos and light glows)" },
+			{ "tsp": "38080440", "what": "player shadows" },
+			{ "tsp": "6c1804c0", "ball": true, "what": "ball boys' shadows; small ones: the ball's" },
+			{ "tsp": "381804c0", "ball": true, "what": "ball boys' shadows; small ones: the ball's" }
+		]
+	},
+	"stages": {
+		"default": {
+			"sun": "game"
+		},
+		"4": {
+			"frame": "net",
+			"sun": "bodies",
+			"lights": [
+				{ "what": "floodlight towers, fitted to the game's four baked shadows per player (2.5 deg median error)",
+				  "type": "point", "pos": [152, 175, 165], "mirror": "xy", "baked": true, "share": 0.25,
+				  "radius": 7.5, "shadesBodies": true }
+			],
+			"emitters": [
+				{ "what": "green neon bars around the court", "tsp": "200ca45b", "tcw": "c81a4d00", "list": "opaque",
+				  "color": [0.35, 1.0, 0.35], "intensity": 3, "reach": 60 },
+				{ "what": "lamps along the advertising boards", "tsp": "8409a464", "tcw": "c8159800", "list": "translucent",
+				  "color": [1.0, 0.92, 0.78], "intensity": 3, "reach": 70 }
+			],
+			"drop": [
+				{ "what": "light pools painted on the ground in front of the neon bars", "tsp": "9401a45b", "tcw": "d0150300" }
+			],
+			"media": {
+				"density": 0.01,
+				"samples": 3,
+				"color": [1.0, 0.93, 0.8],
+				"beams": [
+					{ "what": "the floodlight towers the game draws at the rooftop's corners", "from": [350, 417, 132], "mirror": "xy",
+					  "halfAngle": 5, "aims": [[-30, -60, 0], [30, -50, 0], [30, 60, 0]] }
+				]
+			},
+			"materials": []
+		}
+	}
+}

@@ -1,0 +1,32 @@
+{
+	"comment": "Virtua Tennis: ray-traced lighting scene. See vtenis2c.json and docs/RT Lighting Architecture.md.",
+	"game": "vtennis",
+	"render": {
+		"shadowRaysPerLight": 2,
+		"bodyConeRadius": 0.25,
+		"bodyShadowStrength": 0.6,
+		"keepBallShadow": false
+	},
+	"polygons": {
+		"net": { "tsp": "9400225b", "tcw": "d011d800" },
+		"netTape": { "tsp": "2008a45b", "tcw": "c81d1e00" },
+		"bakedShadowsNeedUserClip": false,
+		"bakedShadows": [
+			{ "tsp": "38880440", "what": "player shadows" },
+			{ "tsp": "3819a4db", "dark": true, "what": "projected shadows of the net posts, umpire chair, chairs and ball boys" },
+			{ "tsp": "3819a4e3", "dark": true },
+			{ "tsp": "381ca4db", "dark": true },
+			{ "tsp": "381da4e3", "dark": true },
+			{ "tsp": "941804c0", "dark": true },
+			{ "tsp": "6c9804c0", "dark": true },
+			{ "tsp": "9411a4db", "dark": true },
+			{ "tsp": "9411a4e4", "dark": true },
+			{ "tsp": "9419a4e4", "dark": true }
+		]
+	},
+	"stages": {
+		"default": {
+			"sun": "game"
+		}
+	}
+}

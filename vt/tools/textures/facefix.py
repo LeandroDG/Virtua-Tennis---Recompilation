@@ -21,25 +21,25 @@ from PIL import Image
 
 # image -> (left eye, right eye, mouth centre) in pixels of the upright 256x256 original
 FACES = {
-    # Virtua Tennis 2
-    'c3c370b82b245d58': (97, 51, 159, 51, 128, 131),    # Davenport
-    'f62bde0120d272d6': (96, 106, 160, 106, 128, 162),  # Dokic
-    'adaf5812925bbd95': (95, 102, 161, 102, 128, 154),  # Enqvist
-    'aec848537e03f3bd': (88, 57, 168, 57, 128, 134),    # Haas
-    'ed68b23f03184698': (96, 58, 160, 58, 128, 144),    # Henman
-    '42d1bdf1abc49490': (101, 100, 156, 100, 128, 167), # Kafelnikov
-    'c5f1018abe5e443e': (103, 99, 155, 99, 128, 166),   # male boss
-    'e6816edbd79bab74': (88, 48, 168, 48, 128, 134),    # Moya
-    '6abbcbf985ad9a8f': (100, 99, 156, 99, 128, 172),   # Norman
-    'e7897adabe1691f0': (92, 104, 158, 104, 128, 169),  # Pierce
-    'f02aac4d6ccdf5dc': (100, 94, 156, 94, 128, 153),   # Pioline
-    'f8b13ed95b0fd63a': (101, 94, 157, 94, 128, 152),   # Rafter
-    '61cdf4718ae80865': (102, 101, 157, 101, 128, 165), # Sanchez
-    '42bb839325eb4d9e': (98, 104, 158, 104, 128, 171),  # Seles
-    'bf691852e2d6867f': (99, 56, 156, 56, 128, 140),    # S. Williams
-    '58b373c4c656b567': (94, 95, 162, 95, 128, 153),    # Stevenson
-    '817dcdcf485f2f74': (98, 48, 158, 48, 128, 127),    # V. Williams
-    'c593bab11ec35e7f': (99, 94, 157, 94, 128, 160),    # female boss
+    # Virtua Tennis 2 (comments: the cart file holding the face; file names don't always match the player)
+    'c3c370b82b245d58': (97, 51, 159, 51, 128, 131),  # texture_player_DAVENPO.bin
+    'f62bde0120d272d6': (96, 106, 160, 106, 128, 162),  # texture_player_DOKIC.bin
+    'adaf5812925bbd95': (95, 102, 161, 102, 128, 154),  # texture_player_ENQ.bin
+    'aec848537e03f3bd': (88, 57, 168, 57, 128, 134),  # texture_player_HAAS.bin
+    'ed68b23f03184698': (96, 58, 160, 58, 128, 144),  # texture_player_HENMAN.bin
+    '42d1bdf1abc49490': (101, 100, 156, 100, 128, 167),  # texture_player_KAFI.bin
+    'c5f1018abe5e443e': (103, 99, 155, 99, 128, 166),  # texture_player_MBOSS.bin
+    'e6816edbd79bab74': (88, 48, 168, 48, 128, 134),  # texture_player_MOYA.bin
+    '6abbcbf985ad9a8f': (100, 99, 156, 99, 128, 172),  # texture_player_NORMAN.bin
+    'e7897adabe1691f0': (92, 104, 158, 104, 128, 169),  # texture_player_PIERCE.bin
+    'f02aac4d6ccdf5dc': (100, 94, 156, 94, 128, 153),  # texture_player_PIO.bin
+    'f8b13ed95b0fd63a': (101, 94, 157, 94, 128, 152),  # texture_player_RAFTER.bin
+    '61cdf4718ae80865': (102, 101, 157, 101, 128, 165),  # texture_player_SANCHEZ.bin
+    '42bb839325eb4d9e': (98, 104, 158, 104, 128, 171),  # texture_player_SELES.bin
+    'bf691852e2d6867f': (99, 56, 156, 56, 128, 140),  # texture_player_SERENA.bin
+    '58b373c4c656b567': (94, 95, 162, 95, 128, 153),  # texture_player_STE.bin
+    '817dcdcf485f2f74': (98, 48, 158, 48, 128, 127),  # texture_player_VENUS.bin
+    'c593bab11ec35e7f': (99, 94, 157, 94, 128, 160),  # texture_player_WBOSS.bin
     # Virtua Tennis
     'e1119f5af5dd7213': (95, 69, 161, 69, 128, 147),
     '6e56b541b6832bef': (97, 104, 160, 104, 128, 165),

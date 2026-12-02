@@ -296,6 +296,7 @@ void aot_rt_frame(bool rayTracing, const void *key)
 		{ 0x3819a4db, 0, false, true }, { 0x3819a4e3, 0, false, true },
 		{ 0x381ca4db, 0, false, true }, { 0x381da4e3, 0, false, true },
 		{ 0x941804c0, 0, false, true }, { 0x6c9804c0, 0, false, true },
+		{ 0x9411a4db, 0, false, true }, { 0x9411a4e4, 0, false, true }, { 0x9419a4e4, 0, false, true },
 	};
 	static bool init;
 	static const char *envList = getenv("VNBA_RT_DROP");

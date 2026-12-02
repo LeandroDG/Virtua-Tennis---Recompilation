@@ -152,6 +152,81 @@ void gui_settings_video()
 
     header(T("Rendering Options"));
     {
+#ifdef VNBA_PRODUCT
+		// Output resolution x supersampling factor -> config::RenderResolution
+		config::applySupersampling();
+		auto resText = [](int w, int h) { return std::to_string(w) + "x" + std::to_string(h); };
+		const float aspect = config::displayAspect();
+		auto outText = [&](int h) { return resText((int)std::lround(h * aspect), h); };
+		const int autoHeight = config::windowPictureHeight();
+		const std::array<int, 5> outHeights{ 0, 720, 1080, 1440, 2160 };
+		std::array<std::string, outHeights.size()> outLabels;
+		for (u32 i = 0; i < outHeights.size(); i++)
+			outLabels[i] = outHeights[i] == 0 ? std::string(T("Window / Screen")) + " (" + outText(autoHeight) + ")"
+					: outText(outHeights[i]) + (outHeights[i] == 2160 ? " (4K)" : " (" + std::to_string(outHeights[i]) + "p)");
+		u32 outSel = 0;
+		for (u32 i = 0; i < outHeights.size(); i++)
+			if (outHeights[i] == config::OutputHeight)
+				outSel = i;
+		const float comboWidth = ImGui::CalcItemWidth() - innerSpacing * 2.0f - ImGui::GetFrameHeight() * 2.0f;
+		{
+			DisabledScope _(config::RenderResolution.isReadOnly());
+			ImGui::PushItemWidth(comboWidth);
+			if (ImGui::BeginCombo("##OutputRes", outLabels[outSel].c_str(), ImGuiComboFlags_NoArrowButton))
+			{
+				for (u32 i = 0; i < outHeights.size(); i++)
+				{
+					bool is_selected = i == outSel;
+					if (ImGui::Selectable(outLabels[i].c_str(), is_selected))
+						config::OutputHeight = outHeights[i];
+					if (is_selected)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::PopItemWidth();
+			ImGui::SameLine(0, innerSpacing * 3.0f + ImGui::GetFrameHeight() * 2.0f);
+			ImGui::Text("%s", T("Output Resolution"));
+			ImGui::SameLine();
+			ShowHelpMarker(T("Resolution the game is displayed at. Window / Screen uses the size of the game picture in the window or the full screen."));
+
+			const auto& factors = config::SupersamplingFactors;
+			const std::array<const char *, std::size(factors)> factorLabels{ "1x", "1.5x", "2x", "3x", "4x" };
+			u32 ssSel = 0;
+			for (u32 i = 0; i < std::size(factors); i++)
+				if (factors[i] == config::Supersampling)
+					ssSel = i;
+			ImGui::PushItemWidth(comboWidth);
+			if (ImGui::BeginCombo("##Supersampling", factorLabels[ssSel], ImGuiComboFlags_NoArrowButton))
+			{
+				for (u32 i = 0; i < std::size(factors); i++)
+				{
+					bool is_selected = i == ssSel;
+					if (ImGui::Selectable(factorLabels[i], is_selected))
+						config::Supersampling = factors[i];
+					if (is_selected)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::PopItemWidth();
+			ImGui::SameLine(0, innerSpacing);
+			if (ImGui::ArrowButton("##Decrease SS", ImGuiDir_Left) && ssSel > 0)
+				config::Supersampling = factors[ssSel - 1];
+			ImGui::SameLine(0, innerSpacing);
+			if (ImGui::ArrowButton("##Increase SS", ImGuiDir_Right) && ssSel < std::size(factors) - 1)
+				config::Supersampling = factors[ssSel + 1];
+			ImGui::SameLine(0, innerSpacing);
+			ImGui::Text("%s", T("Supersampling"));
+			ImGui::SameLine();
+			ShowHelpMarker(T("Renders the game at a multiple of the output resolution and scales it down: high-quality antialiasing without losing sharpness. Higher factors are more demanding on the GPU."));
+		}
+		config::applySupersampling();
+		bool clamped = false;
+		config::supersampledHeight(config::outputPictureHeight(), config::Supersampling, &clamped);
+		ImGui::TextDisabled(T("Internal resolution: %s%s"), resText(config::internalWidth(config::RenderResolution), config::RenderResolution).c_str(),
+				clamped ? T(" (limited by the GPU)") : "");
+#else
         const std::array<float, 13> scalings{ 0.5f, 1.f, 1.5f, 2.f, 2.5f, 3.f, 4.f, 4.5f, 5.f, 6.f, 7.f, 8.f, 9.f };
         const std::array<std::string, 13> scalingsText{ T("Half"), T("Native"), "x1.5", "x2", "x2.5", "x3", "x4", "x4.5", "x5", "x6", "x7", "x8", "x9" };
         std::array<int, scalings.size()> vres;
@@ -201,6 +276,7 @@ void gui_settings_video()
         ImGui::Text("%s", T("Internal Resolution"));
         ImGui::SameLine();
         ShowHelpMarker(T("Internal render resolution. Higher is better, but more demanding on the GPU. Values higher than your display resolution (but no more than double your display resolution) can be used for supersampling, which provides high-quality antialiasing without reducing sharpness."));
+#endif
 		OptionCheckbox(T("Integer Scaling"), config::IntegerScale, T("Scales the output by the maximum integer multiple allowed by the display resolution."));
 		OptionCheckbox(T("Linear Interpolation"), config::LinearInterpolation, T("Scales the output with linear interpolation. Will use nearest neighbor interpolation otherwise. Disable with integer scaling."));
 #ifndef TARGET_IPHONE
@@ -262,7 +338,7 @@ void gui_settings_video()
     	{
     		DisabledScope _(isVulkan(config::RendererType));
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,
-    				T("Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nFor the best quality also raise the Internal Resolution above your screen resolution (supersampling)."));
+    				T("Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nFor the best quality also use Supersampling."));
     	}
 #endif
     }

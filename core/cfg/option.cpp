@@ -19,6 +19,10 @@
 #include "option.h"
 #include "network/net_handshake.h"
 #include "debug/gdb_server.h"
+#ifdef VNBA_PRODUCT
+#include "types.h"
+#include <algorithm>
+#endif
 
 namespace config {
 
@@ -114,6 +118,8 @@ Option<int> MaxThreads("pvr.MaxThreads", 3);
 Option<int> AutoSkipFrame("pvr.AutoSkipFrame", 0);
 #ifdef VNBA_PRODUCT
 Option<int> RenderResolution("rend.Resolution", 960);
+Option<int> OutputHeight("rend.OutputHeight", 0);
+Option<int> Supersampling("rend.Supersampling", 0);
 #else
 Option<int> RenderResolution("rend.Resolution", 480);
 #endif
@@ -267,5 +273,67 @@ Option<bool> AchievementsHardcoreMode("HardcoreMode", false, "achievements");
 OptionString AchievementsUserName("UserName", "", "achievements");
 OptionString AchievementsToken("Token", "", "achievements");
 OptionString AchievementsHostUrl("HostUrl", "", "achievements");
+
+#ifdef VNBA_PRODUCT
+// Aspect ratio of the game picture on screen. In-game the native 16:9 mode turns Widescreen off
+// and stretches the 4:3 frame instead (see aot_boot.cpp), so both cases are covered.
+float displayAspect()
+{
+	const float aspect = Widescreen ? 16.f / 9.f : 4.f / 3.f * ScreenStretching / 100.f;
+	// 4:3 stretched by 133% is meant as 16:9
+	return std::abs(aspect - 16.f / 9.f) < 0.01f ? 16.f / 9.f : aspect;
+}
+
+// Width of the rendered frame: with the native 16:9 mode the game renders an anamorphic 4:3 frame
+int internalWidth(int height) {
+	return (int)std::round(height * 4.f / 3.f / 2.f) * 2;	// same rounding as getScaledFramebufferSize()
+}
+
+// Height of the game picture inside the window/screen
+int windowPictureHeight()
+{
+	int w = settings.display.width;
+	int h = settings.display.height;
+	if (w <= 0 || h <= 0)
+		return 0;
+	// pillar/letterbox: a window narrower than the picture shows it at a smaller height
+	return std::min(h, (int)(w / displayAspect()));
+}
+
+int outputPictureHeight() {
+	return OutputHeight > 0 ? (int)OutputHeight : windowPictureHeight();
+}
+
+int supersampledHeight(int outputHeight, int factor, bool *clamped)
+{
+	// Largest 2D texture guaranteed by D3D11 and in practice by GL/Vulkan desktop GPUs
+	constexpr int MaxTextureSize = 16384;
+	const int maxHeight = MaxTextureSize * 3 / 4;
+	int h = (outputHeight * factor / 100 + 1) & ~1;
+	if (clamped != nullptr)
+		*clamped = h > maxHeight;
+	return std::clamp(h, 240, maxHeight);
+}
+
+void applySupersampling()
+{
+	const int outHeight = outputPictureHeight();
+	if (outHeight <= 0 || RenderResolution.isReadOnly())
+		return;
+	if (Supersampling == 0)
+	{
+		// config saved before this option existed: keep the closest factor to the old resolution
+		const float ratio = (float)RenderResolution / outHeight * 100.f;
+		int best = SupersamplingFactors[0];
+		for (int f : SupersamplingFactors)
+			if (std::abs(f - ratio) < std::abs(best - ratio))
+				best = f;
+		Supersampling = best;
+	}
+	const int h = supersampledHeight(outHeight, Supersampling);
+	if (h != RenderResolution)
+		RenderResolution = h;
+}
+#endif
 
 } // namespace config

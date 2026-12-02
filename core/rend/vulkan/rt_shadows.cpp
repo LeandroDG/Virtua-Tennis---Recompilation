@@ -873,9 +873,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		if (!isOverlayProp(pp) && !aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
 			addTriangles(pp);
 	// The court's layers: flat horizontal triangles below the camera, area per 0.1 unit of height.
-	// The dominant height and the layers within 1 unit of it are the court (lines lie ~2 cm under
-	// its surface); the lower layers are left out of the casters and their pixels are moved onto
-	// the top layer by the shaders (snapGround).
+	// The dominant height is the court's surface, the layers up to 1 unit under it are the court too
+	// (lines lie ~2 cm under its surface); the lower layers are left out of the casters and their
+	// pixels are moved onto the top layer by the shaders (snapGround).
 	float groundTop = 0.f, groundLow = 0.f;
 	bool groundValid = false;
 	glm::vec3 upDir(cam.up[0], cam.up[1], cam.up[2]);
@@ -981,13 +981,17 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			}
 		if (dominantArea > 200.f)	// ~2 m2
 		{
+			// The top layer is the dominant one, the visible court the players stand on (plus the
+			// bins right above it with a good part of its area: the same surface, binned apart by a
+			// slight tilt). Smaller flat surfaces up to 1 unit above it are something else (in VT1 a
+			// layer 10 cm above the grass): taking them as the top moved every ground point up
+			// along its view ray, and the shadows away from the feet.
 			int top = dominant, low = dominant;
+			while (layers.count(top + 1) && layers[top + 1] > dominantArea * 0.25f)
+				top++;
 			for (const auto& [bin, area] : layers)
-				if (std::abs(bin - dominant) <= 10 && area > dominantArea * 0.002f)
-				{
-					top = std::max(top, bin);
+				if (bin < dominant && dominant - bin <= 10 && area > dominantArea * 0.002f)
 					low = std::min(low, bin);
-				}
 			groundTop = (top + 0.5f) * 0.1f;
 			groundLow = low * 0.1f;
 			groundValid = true;

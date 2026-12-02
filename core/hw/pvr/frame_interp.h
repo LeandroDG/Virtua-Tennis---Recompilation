@@ -24,9 +24,9 @@ void swapVertices(rend_context& ctx);
 // Frames shown for the current game frame: the vsync swap interval is divided by it.
 int presentDivisor();
 
-// Called once in-between frame number index is presented, with the time its rendering took.
-// Without vsync, waits until it is time to present the next frame.
-void inBetweenPresented(int index, double renderSeconds);
+// Called once in-between frame number index is presented, with the time its rendering took
+// and the time including the presentation. Without vsync, waits until it is time to present the next frame.
+void inBetweenPresented(int index, double renderSeconds, double totalSeconds);
 
 // Called after the real frame is rendered, with the time its rendering took.
 void realFrameRendered(double renderSeconds);

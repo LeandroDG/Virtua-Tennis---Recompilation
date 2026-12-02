@@ -88,6 +88,7 @@ static double frameInterval = 1.0 / 60.0;
 static double renderTime = 1.0 / 60.0;	// average time to render one frame
 static Clock::time_point arrival;		// when the current game frame was received
 static Clock::time_point lastSlowdown;
+static Clock::time_point lastChange;
 static u32 inBetweenCount;
 
 static bool isInvalid(const Vertex& v) {
@@ -187,19 +188,40 @@ static bool matchModVolumes(const rend_context& ctx)
 	return true;
 }
 
-// Picks how many frames to show per game frame from the measured render time
-static void updateTargetFrames(int swapInterval, Clock::time_point now)
+// Closest valid number of frames per game frame at or below k
+static int validFrames(int k, int maxK)
 {
-	const int maxK = maxFrames(swapInterval);
-	int k = std::clamp((int)(frameInterval * RenderBudget / renderTime), 1, std::max(maxK, 1));
+	k = std::clamp(k, 1, std::max(maxK, 1));
 	// With vsync, the game frame must last a whole number of refreshes for each frame
 	if (config::VSync)
 		while (k > 1 && maxK % k != 0)
 			k--;
-	// Only go up again a while after having been too slow
-	if (k > targetFrames && now - lastSlowdown < std::chrono::seconds(2))
-		k = targetFrames;
-	targetFrames = k;
+	return k;
+}
+
+// Adjusts how many frames to show per game frame to the measured render time:
+// one less as soon as they don't fit, one more (at most every second) when there is room.
+static void updateTargetFrames(int swapInterval, Clock::time_point now)
+{
+	const int maxK = maxFrames(swapInterval);
+	const double budget = frameInterval * RenderBudget;
+	targetFrames = validFrames(targetFrames, maxK);
+	if (targetFrames > 1 && targetFrames * renderTime > budget)
+	{
+		targetFrames = validFrames(targetFrames - 1, maxK);
+		lastChange = now;
+	}
+	else if (now - lastChange >= std::chrono::seconds(1) && now - lastSlowdown >= std::chrono::seconds(3))
+	{
+		int k = targetFrames + 1;
+		while (k <= maxK && validFrames(k, maxK) != k)
+			k++;
+		if (k <= maxK && k * renderTime <= budget)
+		{
+			targetFrames = k;
+			lastChange = now;
+		}
+	}
 }
 
 int prepare(rend_context& ctx)
@@ -308,10 +330,11 @@ static void addRenderTime(double seconds) {
 	renderTime = renderTime * 0.9 + std::clamp(seconds, 0.0, 0.1) * 0.1;
 }
 
-void inBetweenPresented(int index, double renderSeconds)
+void inBetweenPresented(int index, double renderSeconds, double totalSeconds)
 {
 	inBetweenCount++;
-	addRenderTime(renderSeconds);
+	// Without vsync, presenting only waits for the GPU so it is part of the cost
+	addRenderTime(config::VSync ? renderSeconds : totalSeconds);
 	if (config::VSync)
 		return;
 	// Space the frames evenly over the game frame
@@ -323,18 +346,16 @@ void realFrameRendered(double renderSeconds)
 {
 	if (!active)
 		return;
-	addRenderTime(renderSeconds);
+	// The in-between frames give a better measure (with the presentation) when there are some
+	if (frames == 1)
+		addRenderTime(renderSeconds);
 	// Too slow to show all the frames within the game frame: show fewer from now on
 	const Clock::time_point now = Clock::now();
 	if (frames > 1 && std::chrono::duration<double>(now - arrival).count() > frameInterval)
 	{
 		lastSlowdown = now;
-		int k = frames - 1;
-		const int maxK = maxFrames(std::max((int)std::lround(frameInterval * 60.0), 1));
-		if (config::VSync)
-			while (k > 1 && maxK % k != 0)
-				k--;
-		targetFrames = std::max(k, 1);
+		lastChange = now;
+		targetFrames = validFrames(frames - 1, maxFrames(std::max((int)std::lround(frameInterval * 60.0), 1)));
 	}
 }
 

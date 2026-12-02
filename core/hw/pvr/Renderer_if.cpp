@@ -276,7 +276,8 @@ private:
 		if (!rendered || !renderer->Present() || imguiDriver == nullptr)
 			return;
 		imguiDriver->present();
-		frameinterp::inBetweenPresented(index, renderSeconds);
+		frameinterp::inBetweenPresented(index, renderSeconds,
+				std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 	}
 
 	void renderFramebuffer(const FramebufferInfo& config)

@@ -992,15 +992,23 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			for (const auto& [bin, area] : layers)
 				if (bin < dominant && dominant - bin <= 10 && area > dominantArea * 0.002f)
 					low = std::min(low, bin);
+			// Thin flat layers up to 1 unit above it (VT2's court lines lie 5-7 cm above its grass)
+			// don't cast shadows either: their edges would shade the grass along the lines
+			int above = top;
+			for (const auto& [bin, area] : layers)
+				if (bin > top && bin - dominant <= 10 && area > dominantArea * 0.002f)
+					above = std::max(above, bin);
 			groundTop = (top + 0.5f) * 0.1f;
 			groundLow = low * 0.1f;
+			const float aboveTop = (above + 1) * 0.1f;
 			groundValid = true;
-			// drop the lower layers' triangles
+			// drop the other layers' triangles
 			size_t out = 0;
 			for (size_t i = 0; i + 2 < indices.size(); i += 3)
 			{
 				float h, area;
-				if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area) && h < groundTop - 0.1f && h > groundLow - 0.05f)
+				if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area)
+						&& ((h < groundTop - 0.1f && h > groundLow - 0.05f) || (h > groundTop + 0.05f && h < aboveTop + 0.05f)))
 					continue;
 				indices[out++] = indices[i];
 				indices[out++] = indices[i + 1];

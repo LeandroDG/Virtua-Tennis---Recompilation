@@ -28,6 +28,8 @@
 #include "dx11_shaders.h"
 #include "dx11_renderstate.h"
 #include "dx11_naomi2.h"
+#include <memory>
+#include <unordered_map>
 #ifndef LIBRETRO
 #include "dx11_driver.h"
 #endif
@@ -134,6 +136,38 @@ protected:
 	rend_context *rendContext;
 
 private:
+	// High-resolution render-to-texture (RenderToTextureBuffer with rend_context::rttScale > 1):
+	// the pass is rendered at rttScale x the native size, a box-filtered native copy is written to VRAM
+	// (for the CPU and for any texture lookup that doesn't match) and the big one is kept here so that
+	// texture lookups of the same VRAM area sample it instead.
+	struct HiresRtt
+	{
+		u32 address = 0;
+		u32 packmode = 0;
+		u32 stride = 0;			// in pixels
+		u32 width = 0;			// native size
+		u32 height = 0;
+		int scale = 1;
+		u64 vramHash = 0;		// what was written to VRAM: the entry is dropped once the game overwrites it
+		u32 checkedFrame = ~0u;
+		bool valid = false;
+		ComPtr<ID3D11Texture2D> texture;
+		std::unordered_map<u64, std::unique_ptr<DX11Texture>> views;	// one per sampled texture size
+	};
+	u64 hashRttVram(u32 address, u32 width, u32 height, u32 stride) const;
+	void storeHiresRtt(u32 texAddress, u32 width, u32 height, int scale);
+	DX11Texture *getHiresRtt(TSP tsp, TCW tcw);
+	bool takePooledRttTexture(u32 width, u32 height);
+	void recycleHiresViews(HiresRtt& e);
+
+	std::vector<HiresRtt> hiresRtts;
+	std::vector<ComPtr<ID3D11Texture2D>> rttTexturePool;
+	std::vector<ComPtr<ID3D11Texture2D>> rttViewPool;		// sampled-size copies
+	static void addToRttPool(std::vector<ComPtr<ID3D11Texture2D>>& pool, const ComPtr<ID3D11Texture2D>& texture);
+	ComPtr<ID3D11Texture2D> rttMipTex;
+	ComPtr<ID3D11ShaderResourceView> rttMipView;
+	ComPtr<ID3D11BlendState> alphaOnlyBlend;
+
 	void prepareRttRenderTarget(u32 texAddress);
 	void setBaseScissor();
 	void drawStrips();

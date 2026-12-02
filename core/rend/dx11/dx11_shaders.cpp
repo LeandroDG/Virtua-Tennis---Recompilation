@@ -480,6 +480,41 @@ float4 main(in VertexIn vin) : SV_Target
 }
 )";
 
+// Supersampling: draws a frame rendered larger than the screen by averaging the whole area each
+// screen pixel covers (box filter). A single bilinear tap only reads 4 texels, so 3x or 4x would
+// point-sample. color.xy = 1 / source texture size, color.zw = source texels per screen pixel
+const char * const QuadDownsamplePixelShader = R"(
+cbuffer constantBuffer : register(b0)
+{
+	float4 color;
+};
+
+struct VertexIn
+{
+	float4 pos : SV_POSITION;
+	float2 uv : TEXCOORD0;
+};
+
+sampler sampler0;
+Texture2D texture0;
+
+float4 main(in VertexIn vin) : SV_Target
+{
+	float2 px = color.xy;
+	float2 ratio = color.zw;
+	// one tap per source texel along each axis: with integer ratios every tap lands on a texel centre
+	int2 taps = clamp(int2(ceil(ratio - 0.01)), 1, 8);
+	float3 sum = 0;
+	[loop] for (int y = 0; y < taps.y; y++)
+		[loop] for (int x = 0; x < taps.x; x++)
+		{
+			float2 offset = ((float2(x, y) + 0.5) / taps - 0.5) * ratio;
+			sum += texture0.SampleLevel(sampler0, vin.uv + offset * px, 0).rgb;
+		}
+	return float4(sum / (taps.x * taps.y), 1.0);
+}
+)";
+
 struct IncludeManager : public ID3DInclude
 {
 	HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE IncludeType, LPCSTR pFileName, LPCVOID pParentData, LPCVOID *ppData, UINT *pBytes) override
@@ -696,6 +731,14 @@ const ComPtr<ID3D11PixelShader>& DX11Shaders::getQuadFxaaPixelShader()
 	return quadFxaaPixelShader;
 }
 
+const ComPtr<ID3D11PixelShader>& DX11Shaders::getQuadDownsamplePixelShader()
+{
+	if (!quadDownsamplePixelShader)
+		quadDownsamplePixelShader = compilePS(QuadDownsamplePixelShader, "main", nullptr);
+
+	return quadDownsamplePixelShader;
+}
+
 ComPtr<ID3DBlob> DX11Shaders::compileShader(const char* source, const char* function, const char* profile, const D3D_SHADER_MACRO *pDefines)
 {
 	u64 hash = hashShader(source, function, profile, pDefines);
@@ -789,6 +832,7 @@ void DX11Shaders::term()
 	quadRotateVertexShader.reset();
 	quadPixelShader.reset();
 	quadFxaaPixelShader.reset();
+	quadDownsamplePixelShader.reset();
 	device.reset();
 }
 

@@ -49,7 +49,8 @@ layout (push_constant) uniform pushBlock
 	vec4 proj;			// fx, fy, cx, cy
 	vec4 light;			// direction towards the light, w = shadow intensity
 	vec4 up;			// world up direction, w = 1 if known
-	vec4 misc;			// x: full-res pixels per shadow pixel
+	vec4 misc;			// x: full-res pixels per shadow pixel, w: shadow ray length
+	vec4 proj2;			// x/y: receiver smoothstep on dot(normal, up)
 } pc;
 
 layout (location = 0) out vec4 FragColor;
@@ -97,39 +98,43 @@ void main()
 	vec3 n = normalize(cross(dx, dy));
 	if (dot(n, P) > 0.0)
 		n = -n;
-	vec3 L = normalize(pc.light.xyz);
-	if (dot(n, L) <= 0.05)
-		return;		// facing away from the light: already dark in the game's own shading
-	// Receivers: horizontal surfaces (court, ground, seats). Characters and objects are already
-	// lit by the game (vertex lighting), and their flat triangles would show as facets.
-	float receiver = pc.up.w > 0.0 ? smoothstep(0.88, 0.96, dot(n, pc.up.xyz)) : 1.0;
-	if (receiver == 0.0)
-		return;
-
-	// Soft shadows: rays spread over a cone the size of a light source (~0.7 deg), the pattern
-	// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions
 	vec3 origin = P + n * (0.3 + 0.002 * w);
-	vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
-	vec3 t2 = cross(L, t1);
 	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	uvec2 ic = uvec2(lc) & 3u;
 	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0;
-	const int RAYS = 4;
-	const float coneRadius = 0.012;
-	float blocked = 0.0;
-	for (int i = 0; i < RAYS; i++)
+	float result = 1.0;
+
+	vec3 L = normalize(pc.light.xyz);
+	// Receivers: horizontal surfaces (court, ground, seats) facing the light. Characters and
+	// objects are already lit by the game (vertex lighting), and their flat triangles would show
+	// as facets.
+	// (none until the up direction is known, e.g. right after a scene change)
+	float receiver = pc.up.w > 0.0 ? smoothstep(pc.proj2.x, pc.proj2.y, dot(n, pc.up.xyz)) : 0.0;
+	if (dot(n, L) > 0.05 && receiver > 0.0)
 	{
-		float r = coneRadius * sqrt((float(i) + 0.5) / float(RAYS));
-		float a = rot + float(i) * 2.3999632;
-		vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
-		rayQueryEXT rq;
-		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.2, dir, 3000.0);
-		while (rayQueryProceedEXT(rq))
-			;
-		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
-			blocked += 1.0;
+		// Soft shadows: rays spread over a cone the size of a light source (~0.7 deg), the pattern
+		// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions
+		vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
+		vec3 t2 = cross(L, t1);
+		const int RAYS = 4;
+		const float coneRadius = 0.012;
+		float blocked = 0.0;
+		for (int i = 0; i < RAYS; i++)
+		{
+			float r = coneRadius * sqrt((float(i) + 0.5) / float(RAYS));
+			float a = rot + float(i) * 2.3999632;
+			vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
+			rayQueryEXT rq;
+			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.2, dir, pc.misc.w);
+			while (rayQueryProceedEXT(rq))
+				;
+			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+				blocked += 1.0;
+		}
+		result -= pc.light.w * receiver * blocked / float(RAYS);
 	}
-	FragColor = vec4(vec3(1.0 - pc.light.w * receiver * blocked / float(RAYS)), 1.0);
+
+	FragColor = vec4(vec3(result), 1.0);
 }
 #else
 // Pass 2: full-res depth-aware upsample (tent over 5x5 shadow pixels, which also averages the
@@ -169,6 +174,7 @@ struct RTPushConstants
 	float light[4];
 	float up[4];
 	float misc[4];
+	float proj2[4];
 };
 
 static constexpr u32 DescSetCount = 16;
@@ -528,7 +534,13 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::ImageView colorView
 	pc.light[0] = cam.light[0]; pc.light[1] = cam.light[1]; pc.light[2] = cam.light[2];
 	pc.light[3] = 0.45f;	// shadow intensity
 	pc.up[0] = cam.up[0]; pc.up[1] = cam.up[1]; pc.up[2] = cam.up[2]; pc.up[3] = cam.upValid ? 1.f : 0.f;
-	pc.misc[0] = scale; pc.misc[1] = pc.misc[2] = pc.misc[3] = 0.f;
+	pc.misc[0] = scale;
+	pc.misc[1] = pc.misc[2] = 0.f;
+	// Shadow rays stop after ~15 m: players, chairs, the net and the umpire chair cast shadows, the
+	// stands don't (the game's light isn't the one its stadium textures were lit with)
+	pc.misc[3] = 150.f;
+	// Receivers: (nearly) horizontal surfaces only
+	pc.proj2[0] = 0.95f; pc.proj2[1] = 0.99f; pc.proj2[2] = pc.proj2[3] = 0.f;
 
 	// Pass 1: ray queries at reduced resolution
 	cmdBuffer.beginRenderPass(vk::RenderPassBeginInfo(*shadowRenderPass, *shadowFramebuffer, vk::Rect2D({ 0, 0 }, { lowW, lowH })), vk::SubpassContents::eInline);

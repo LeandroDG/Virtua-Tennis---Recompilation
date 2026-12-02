@@ -11,6 +11,7 @@
 #include "hw/sh4/sh4_sched.h"
 #include "profiler/fc_profiler.h"
 #include "network/ggpo.h"
+#include "rend/rt/rt_debug.h"
 
 #include <mutex>
 #include <deque>
@@ -224,6 +225,7 @@ private:
 			}
 		}
 
+		rt::debugCapture(taContext->rend);
 		if (renderToScreen)
 			// If rendering to texture or in full framebuffer emulation, continue locking until the frame is rendered
 			renderEnd.Set();

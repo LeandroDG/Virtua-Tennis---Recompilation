@@ -40,6 +40,7 @@ static const char RTShadowShader[] = R"(#version 460
 
 layout (set = 0, binding = 0) uniform sampler2D depthTex;
 layout (set = 0, binding = 1) uniform accelerationStructureEXT tlas;
+layout (set = 0, binding = 2) uniform sampler2D shadowTex;
 
 layout (push_constant) uniform pushBlock
 {
@@ -48,6 +49,7 @@ layout (push_constant) uniform pushBlock
 	vec4 proj;			// fx, fy, cx, cy
 	vec4 light;			// direction towards the light, w = shadow intensity
 	vec4 up;			// world up direction, w = 1 if known
+	vec4 misc;			// x: full-res pixels per shadow pixel
 } pc;
 
 layout (location = 0) out vec4 FragColor;
@@ -70,9 +72,18 @@ vec3 viewAt(vec2 pix, float w)
 	return vec3((pvr - pc.proj.zw) * w / pc.proj.xy, w);
 }
 
+// Full-res pixel centre sampled by shadow pixel q
+vec2 lowToFull(vec2 q)
+{
+	return floor((q + 0.5) * pc.misc.x) + 0.5;
+}
+
+#if BLUR_PASS == 0
+// Pass 1: shadow factor at reduced resolution (about 1080p)
 void main()
 {
-	vec2 c = floor(gl_FragCoord.xy) + 0.5;
+	vec2 lc = floor(gl_FragCoord.xy);
+	vec2 c = lowToFull(lc);
 	float w = wAt(c);
 	FragColor = vec4(1.0);
 	if (w == 0.0 || w > 3000.0)
@@ -101,9 +112,9 @@ void main()
 	vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
 	vec3 t2 = cross(L, t1);
 	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
-	uvec2 ic = uvec2(c) & 3u;
+	uvec2 ic = uvec2(lc) & 3u;
 	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0;
-	const int RAYS = 8;
+	const int RAYS = 4;
 	const float coneRadius = 0.012;
 	float blocked = 0.0;
 	for (int i = 0; i < RAYS; i++)
@@ -120,6 +131,34 @@ void main()
 	}
 	FragColor = vec4(vec3(1.0 - pc.light.w * receiver * blocked / float(RAYS)), 1.0);
 }
+#else
+// Pass 2: full-res depth-aware upsample (tent over 5x5 shadow pixels, which also averages the
+// rotated ray patterns), multiplied onto the color
+void main()
+{
+	vec2 c = floor(gl_FragCoord.xy) + 0.5;
+	float w = wAt(c);
+	FragColor = vec4(1.0);
+	if (w == 0.0)
+		return;
+	vec2 b = floor(c / pc.misc.x);
+	float sum = 0.0;
+	float weights = 0.0;
+	for (int y = -2; y <= 2; y++)
+		for (int x = -2; x <= 2; x++)
+		{
+			vec2 q = b + vec2(x, y);
+			vec2 fq = lowToFull(q);
+			float wq = wAt(fq);
+			vec2 tent = max(2.5 - abs(fq - c) / pc.misc.x, 0.0);
+			float k = wq == 0.0 ? 0.0 : tent.x * tent.y * clamp(1.0 - abs(wq - w) / (0.02 * w), 0.0, 1.0);
+			sum += texelFetch(shadowTex, ivec2(q), 0).r * k;
+			weights += k;
+		}
+	float s = weights > 0.0 ? sum / weights : 1.0;
+	FragColor = vec4(s, s, s, 1.0);
+}
+#endif
 )";
 
 struct RTPushConstants
@@ -129,6 +168,7 @@ struct RTPushConstants
 	float proj[4];
 	float light[4];
 	float up[4];
+	float misc[4];
 };
 
 static constexpr u32 DescSetCount = 16;
@@ -153,6 +193,10 @@ bool VulkanRTShadows::active()
 
 void VulkanRTShadows::term()
 {
+	shadowFramebuffer.reset();
+	shadowImage.reset();
+	shadowPipeline.reset();
+	shadowRenderPass.reset();
 	descSets.clear();
 	descPool.reset();
 	sampler.reset();
@@ -184,17 +228,32 @@ bool VulkanRTShadows::init()
 				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eColorAttachmentRead | vk::AccessFlagBits::eColorAttachmentWrite);
 		renderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), colorAttachment, subpass, dependency));
 
-		std::array<vk::DescriptorSetLayoutBinding, 2> bindings = {
+		vk::AttachmentDescription shadowAttachment(vk::AttachmentDescriptionFlags(), vk::Format::eR8Unorm, vk::SampleCountFlagBits::e1,
+				vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eStore,
+				vk::AttachmentLoadOp::eDontCare, vk::AttachmentStoreOp::eDontCare,
+				vk::ImageLayout::eUndefined, vk::ImageLayout::eShaderReadOnlyOptimal);
+		vk::SubpassDependency shadowDependency(0, vk::SubpassExternal,
+				vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eFragmentShader,
+				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead);
+		shadowRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), shadowAttachment, subpass, shadowDependency));
+
+		std::array<vk::DescriptorSetLayoutBinding, 3> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
 		pipelineLayout = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo(vk::PipelineLayoutCreateFlags(), *descSetLayout, pushConstantRange));
 
 		vk::UniqueShaderModule vs = ShaderCompiler::Compile(vk::ShaderStageFlagBits::eVertex, RTVertexShader);
-		vk::UniqueShaderModule fs = ShaderCompiler::CompileSpirv14(vk::ShaderStageFlagBits::eFragment, RTShadowShader);
-		if (!vs || !fs)
+		const std::string source = RTShadowShader;
+		const size_t afterVersion = source.find('\n') + 1;
+		vk::UniqueShaderModule shadowFs = ShaderCompiler::CompileSpirv14(vk::ShaderStageFlagBits::eFragment,
+				source.substr(0, afterVersion) + "#define BLUR_PASS 0\n" + source.substr(afterVersion));
+		vk::UniqueShaderModule fs = ShaderCompiler::CompileSpirv14(vk::ShaderStageFlagBits::eFragment,
+				source.substr(0, afterVersion) + "#define BLUR_PASS 1\n" + source.substr(afterVersion));
+		if (!vs || !fs || !shadowFs)
 		{
 			WARN_LOG(RENDERER, "RT shadow shader compilation failed");
 			failed = true;
@@ -222,6 +281,14 @@ bool VulkanRTShadows::init()
 		vk::GraphicsPipelineCreateInfo createInfo(vk::PipelineCreateFlags(), stages, &vertexInput, &inputAssembly, nullptr, &viewportState,
 				&rasterization, &multisample, &depthStencil, &colorBlend, &dynamicState, *pipelineLayout, *renderPass);
 		pipeline = device.createGraphicsPipelineUnique(VulkanContext::Instance()->GetPipelineCache(), createInfo).value;
+		// ray queries into the R8 target
+		vk::PipelineColorBlendAttachmentState noBlend;
+		noBlend.colorWriteMask = vk::ColorComponentFlagBits::eR;
+		vk::PipelineColorBlendStateCreateInfo shadowBlend(vk::PipelineColorBlendStateCreateFlags(), false, vk::LogicOp::eNoOp, noBlend);
+		stages[1].module = *shadowFs;
+		createInfo.pColorBlendState = &shadowBlend;
+		createInfo.renderPass = *shadowRenderPass;
+		shadowPipeline = device.createGraphicsPipelineUnique(VulkanContext::Instance()->GetPipelineCache(), createInfo).value;
 
 		sampler = device.createSamplerUnique(vk::SamplerCreateInfo(vk::SamplerCreateFlags(), vk::Filter::eNearest, vk::Filter::eNearest,
 				vk::SamplerMipmapMode::eNearest, vk::SamplerAddressMode::eClampToEdge, vk::SamplerAddressMode::eClampToEdge,
@@ -229,7 +296,7 @@ bool VulkanRTShadows::init()
 				vk::BorderColor::eFloatOpaqueBlack));
 
 		std::array<vk::DescriptorPoolSize, 2> poolSizes = {
-			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount),
+			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount),
 		};
 		descPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount, poolSizes));
@@ -243,6 +310,21 @@ bool VulkanRTShadows::init()
 	}
 	initDone = true;
 	return true;
+}
+
+void VulkanRTShadows::createShadowImage(u32 width, u32 height)
+{
+	if (shadowImage && shadowImage->getExtent().width >= width && shadowImage->getExtent().height >= height)
+		return;
+	if (shadowImage)
+		VulkanContext::Instance()->WaitIdle();
+	shadowFramebuffer.reset();
+	width = std::max(width, shadowImage ? shadowImage->getExtent().width : 0u);
+	height = std::max(height, shadowImage ? shadowImage->getExtent().height : 0u);
+	shadowImage = std::make_unique<FramebufferAttachment>(VulkanContext::Instance()->GetPhysicalDevice(), getDevice());
+	shadowImage->Init(width, height, vk::Format::eR8Unorm, vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled, "RT SHADOWS");
+	vk::ImageView view = shadowImage->GetImageView();
+	shadowFramebuffer = getDevice().createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(), *shadowRenderPass, view, width, height, 1));
 }
 
 namespace {
@@ -280,7 +362,6 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::ImageView colorView
 	const RtCamera cam = aot_rt_camera();
 	if (!cam.valid)
 		return;
-
 	// View-space vertices: w = 1/z, x = (sx - cx) w / fx, y = (sy - cy) w / fy.
 	// Far background and 2D overlays (w out of range) are left out.
 	constexpr float minW = 2.f, maxW = 5000.f;
@@ -414,13 +495,27 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::ImageView colorView
 		return;
 	}
 
+	// The shadow factor is computed at about 1080p whatever the output resolution
+	const float scale = std::max(1.f, std::floor(extent.height / 1080.f + 0.5f));
+	const u32 lowW = (u32)std::ceil(extent.width / scale);
+	const u32 lowH = (u32)std::ceil(extent.height / scale);
+	try {
+		createShadowImage(lowW, lowH);
+	} catch (const vk::SystemError& e) {
+		WARN_LOG(RENDERER, "RT shadow image creation failed: %s", e.what());
+		failed = true;
+		return;
+	}
+
 	vk::DescriptorSet descSet = descSets[descIndex];
 	descIndex = (descIndex + 1) % DescSetCount;
 	vk::DescriptorImageInfo depthInfo(*sampler, depthView, vk::ImageLayout::eDepthStencilReadOnlyOptimal);
+	vk::DescriptorImageInfo shadowInfo(*sampler, shadowImage->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
 	vk::WriteDescriptorSetAccelerationStructureKHR asInfo(*res->tlas);
-	std::array<vk::WriteDescriptorSet, 2> writes = {
+	std::array<vk::WriteDescriptorSet, 3> writes = {
 		vk::WriteDescriptorSet(descSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
 		vk::WriteDescriptorSet(descSet, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
+		vk::WriteDescriptorSet(descSet, 2, 0, vk::DescriptorType::eCombinedImageSampler, shadowInfo),
 	};
 	device.updateDescriptorSets(writes, nullptr);
 
@@ -433,7 +528,19 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::ImageView colorView
 	pc.light[0] = cam.light[0]; pc.light[1] = cam.light[1]; pc.light[2] = cam.light[2];
 	pc.light[3] = 0.45f;	// shadow intensity
 	pc.up[0] = cam.up[0]; pc.up[1] = cam.up[1]; pc.up[2] = cam.up[2]; pc.up[3] = cam.upValid ? 1.f : 0.f;
+	pc.misc[0] = scale; pc.misc[1] = pc.misc[2] = pc.misc[3] = 0.f;
 
+	// Pass 1: ray queries at reduced resolution
+	cmdBuffer.beginRenderPass(vk::RenderPassBeginInfo(*shadowRenderPass, *shadowFramebuffer, vk::Rect2D({ 0, 0 }, { lowW, lowH })), vk::SubpassContents::eInline);
+	cmdBuffer.setViewport(0, vk::Viewport(0.f, 0.f, (float)lowW, (float)lowH, 0.f, 1.f));
+	cmdBuffer.setScissor(0, vk::Rect2D({ 0, 0 }, { lowW, lowH }));
+	cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *shadowPipeline);
+	cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, descSet, nullptr);
+	cmdBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
+	cmdBuffer.draw(4, 1, 0, 0);
+	cmdBuffer.endRenderPass();
+
+	// Pass 2: upsample, color *= shadow
 	res->framebuffer = device.createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(),
 			*renderPass, colorView, extent.width, extent.height, 1));
 	cmdBuffer.beginRenderPass(vk::RenderPassBeginInfo(*renderPass, *res->framebuffer, vk::Rect2D({ 0, 0 }, extent)), vk::SubpassContents::eInline);

@@ -16,6 +16,8 @@
 */
 #pragma once
 #include "vulkan.h"
+#include "texture.h"
+#include <memory>
 #include <glm/glm.hpp>
 #include <vector>
 
@@ -41,13 +43,18 @@ public:
 
 private:
 	bool init();
+	void createShadowImage(u32 width, u32 height);
 
 	bool initDone = false;
 	bool failed = false;
-	vk::UniqueRenderPass renderPass;
+	vk::UniqueRenderPass renderPass;		// color *= shadow
+	vk::UniqueRenderPass shadowRenderPass;	// R8 shadow factor
 	vk::UniqueDescriptorSetLayout descSetLayout;
 	vk::UniquePipelineLayout pipelineLayout;
-	vk::UniquePipeline pipeline;
+	vk::UniquePipeline pipeline;			// upsample + multiply
+	vk::UniquePipeline shadowPipeline;		// ray queries
+	std::unique_ptr<FramebufferAttachment> shadowImage;
+	vk::UniqueFramebuffer shadowFramebuffer;
 	vk::UniqueSampler sampler;
 	vk::UniqueDescriptorPool descPool;
 	std::vector<vk::DescriptorSet> descSets;

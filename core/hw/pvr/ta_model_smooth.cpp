@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace
 {
@@ -532,10 +533,14 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		}
 	}
 	// an edge is curved if it joins two triangles that agree on the normals at both its ends.
-	// Open edges stay straight: they meet other body parts, drawn as separate models.
+	// Open edges stay straight (they touch other body parts, drawn as separate models), except
+	// where one lies exactly on an open edge of another body part with the same normals: that seam
+	// is curved on both sides every frame (see modelSmoothBegin).
 	std::unordered_map<u64, bool> smooth;
+	std::unordered_map<u64, bool> open;
 	for (const auto& [key, uses] : edges)
 	{
+		open[key] = uses.size() == 1;
 		bool ok = uses.size() == 2;
 		for (const EdgeUse& u : uses)
 			ok = ok && u.na->dot(*uses[0].na) > 0.9995f && u.nb->dot(*uses[0].nb) > 0.9995f;
@@ -562,13 +567,20 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 			{
 				strip.triGrid.push_back(-1);
 				strip.triSmooth.push_back(0);
+				strip.triOpen.push_back(0);
 				continue;
 			}
-			u32 bits = 0;
+			u32 bits = 0, openBits = 0;
 			for (int e = 0; e < 3; e++)
-				if (smooth[edgeKey(t.id[e], t.id[(e + 1) % 3])])
+			{
+				const u64 key = edgeKey(t.id[e], t.id[(e + 1) % 3]);
+				if (smooth[key])
 					bits |= 1 << e;
+				if (open[key])
+					openBits |= 1 << e;
+			}
 			strip.triSmooth.push_back(bits);
+			strip.triOpen.push_back(openBits);
 			strip.triGrid.push_back((s32)strip.grid.size());
 			strip.grid.resize(strip.grid.size() + gridFloats);
 			const V3 P[3] { t.v[0]->p, t.v[1]->p, t.v[2]->p };
@@ -651,6 +663,122 @@ namespace
 // first vertex of every strip of every draw call of the list, on screen
 struct Candidate { u32 draw, strip; };
 std::unordered_map<u64, std::vector<Candidate>> byCell;
+
+// Seams: an open edge of one body part lying exactly on an open edge of another (the game moves
+// those vertices every frame so the parts meet). If their normals agree there, both sides curve it
+// the same way (keyed by draw, strip, triangle, edge); other open edges stay straight.
+std::unordered_set<u64> curvedSeams;
+u32 seamEdges, curvedCount;
+inline u64 edgeId(u32 draw, u32 strip, u32 tri, u32 e) {
+	return (u64)draw << 44 | (u64)strip << 26 | (u64)tri << 2 | e;
+}
+
+struct OpenEdge
+{
+	u32 draw, strip, tri, e;
+	Projected a, b;
+	V3 na, nb;	// view space
+};
+
+// model normal -> view space normal (XMTRX rows: w, x*w, y*w; see aot_rt_capture.cpp)
+struct NormalXform
+{
+	V3 X, Y, Z;
+	explicit NormalXform(const float *m)
+	{
+		const V3 r0 { m[0], m[4], m[8] }, r1 { m[1], m[5], m[9] }, r2 { m[2], m[6], m[10] };
+		const float n0 = r0.dot(r0);
+		const float cx = n0 > 0.f ? r1.dot(r0) / n0 : 0.f;
+		const float cy = n0 > 0.f ? r2.dot(r0) / n0 : 0.f;
+		X = r1 - r0 * cx;
+		Y = r2 - r0 * cy;
+		Z = r0;
+		auto unit = [](V3 v) { const float l = std::sqrt(v.dot(v)); return l > 0.f ? v * (1.f / l) : v; };
+		X = unit(X); Y = unit(Y); Z = unit(Z);
+	}
+	V3 operator()(const V3& n) const
+	{
+		V3 v { X.dot(n), Y.dot(n), Z.dot(n) };
+		const float l = std::sqrt(v.dot(v));
+		return l > 0.f ? v * (1.f / l) : v;
+	}
+};
+
+inline u64 pointKey(const Projected& p) {
+	return (u64)(u32)(s32)std::lround(p.x * 16.f) << 32 | (u32)(s32)std::lround(p.y * 16.f);
+}
+inline bool samePoint(const Projected& a, const Projected& b) {
+	return std::fabs(a.x - b.x) < 0.02f && std::fabs(a.y - b.y) < 0.02f && std::fabs(a.z - b.z) <= 1e-3f * std::fabs(a.z);
+}
+
+void findSeams(const std::vector<ModelSmoothDraw>& draws)
+{
+	curvedSeams.clear();
+	seamEdges = curvedCount = 0;
+	std::vector<OpenEdge> openEdges;
+	for (u32 d = 0; d < draws.size(); d++)
+	{
+		const ModelSmoothCache& model = *draws[d].model;
+		const NormalXform toView(draws[d].m);
+		for (u32 s = 0; s < model.strips.size(); s++)
+		{
+			const ModelSmoothCache::Strip& strip = model.strips[s];
+			if (strip.translucent)
+				continue;
+			for (u32 k = 0; k + 2 < strip.count; k++)
+			{
+				if (strip.triGrid[k] < 0 || strip.triOpen[k] == 0)
+					continue;
+				u32 c[3];
+				triCorners(k, c[0], c[1], c[2]);
+				for (u32 e = 0; e < 3; e++)
+					if (strip.triOpen[k] & (1 << e))
+					{
+						const u32 ia = c[e], ib = c[(e + 1) % 3];
+						const V3 pa = at(strip.corners, ia), pb = at(strip.corners, ib);
+						OpenEdge oe { d, s, k, e, project(draws[d].m, pa.x, pa.y, pa.z), project(draws[d].m, pb.x, pb.y, pb.z),
+							toView(at(strip.normals, ia)), toView(at(strip.normals, ib)) };
+						if (oe.a.ok && oe.b.ok)
+							openEdges.push_back(oe);
+					}
+			}
+		}
+	}
+	// group by the edge's two end points on screen
+	std::unordered_map<u64, std::vector<u32>> byKey;
+	for (u32 i = 0; i < openEdges.size(); i++)
+	{
+		const u64 ka = pointKey(openEdges[i].a), kb = pointKey(openEdges[i].b);
+		byKey[std::min(ka, kb) * 0x9E3779B97F4A7C15ull ^ std::max(ka, kb)].push_back(i);
+	}
+	for (const auto& [key, list] : byKey)
+	{
+		if (list.size() < 2)
+			continue;
+		for (size_t i = 0; i < list.size(); i++)
+			for (size_t j = i + 1; j < list.size(); j++)
+			{
+				const OpenEdge& p = openEdges[list[i]];
+				const OpenEdge& q = openEdges[list[j]];
+				if (p.draw == q.draw)
+					continue;
+				bool agree;
+				if (samePoint(p.a, q.a) && samePoint(p.b, q.b))
+					agree = p.na.dot(q.na) > 0.999f && p.nb.dot(q.nb) > 0.999f;
+				else if (samePoint(p.a, q.b) && samePoint(p.b, q.a))
+					agree = p.na.dot(q.nb) > 0.999f && p.nb.dot(q.na) > 0.999f;
+				else
+					continue;
+				seamEdges++;
+				if (agree)
+				{
+					curvedSeams.insert(edgeId(p.draw, p.strip, p.tri, p.e));
+					curvedSeams.insert(edgeId(q.draw, q.strip, q.tri, q.e));
+					curvedCount++;
+				}
+			}
+	}
+}
 }
 
 void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
@@ -670,6 +798,7 @@ void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 	}
 	if (byCell.size() > 65536)
 		byCell.clear();
+	findSeams(draws);
 }
 
 void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& draws,
@@ -686,6 +815,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 	u32 matched = 0;
 	std::vector<Vertex> grid;
 	std::vector<Vertex> out;
+	std::vector<float> seamGrid;
 	for (int i = first; i < end; i++)
 	{
 		PolyParam& pp = polys[i];
@@ -736,6 +866,24 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			if (s.triGrid[k] < 0)
 				continue;
 			const float *g = &s.grid[s.triGrid[k]];
+			if (s.triOpen[k] != 0 && !curvedSeams.empty())
+			{
+				u32 curved = 0;
+				for (u32 e = 0; e < 3; e++)
+					if ((s.triOpen[k] & (1 << e)) && curvedSeams.count(edgeId(found->draw, found->strip, k, e)))
+						curved |= 1 << e;
+				if (curved != 0)
+				{
+					// a seam with another body part with the same normals: curved there
+					u32 c[3];
+					triCorners(k, c[0], c[1], c[2]);
+					const V3 P[3] { at(s.corners, c[0]), at(s.corners, c[1]), at(s.corners, c[2]) };
+					const V3 N[3] { at(s.normals, c[0]), at(s.normals, c[1]), at(s.normals, c[2]) };
+					seamGrid.resize(gridSize * 3);
+					evalTriangle(P, N, s.triSmooth[k] | curved, n, seamGrid.data());
+					g = seamGrid.data();
+				}
+			}
 			u32 i0, i1, i2;
 			triCorners(k, i0, i1, i2);
 			const Vertex& A = ctx.verts[pp.first + i0];
@@ -783,8 +931,8 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		addedVerts += ctx.verts.size() - vertsBefore;
 		if (++applyCalls % 120 == 0)
 		{
-			NOTICE_LOG(RENDERER, "Smooth models: %.3f ms per call, strips %.0f, matched %.0f, verts added %.0f, draws %zu, misses: count %.0f corner %.0f",
-					totalMs / 120, totalStrips / 120.0, matchedStrips / 120.0, addedVerts / 120.0, draws.size(), missCount / 120.0, missCorner / 120.0);
+			NOTICE_LOG(RENDERER, "Smooth models: %.3f ms per call, strips %.0f, matched %.0f, verts added %.0f, draws %zu, misses: count %.0f corner %.0f, seams %u curved %u",
+					totalMs / 120, totalStrips / 120.0, matchedStrips / 120.0, addedVerts / 120.0, draws.size(), missCount / 120.0, missCorner / 120.0, seamEdges, curvedCount);
 			missCount = missCorner = 0;
 			totalMs = 0;
 			totalStrips = matchedStrips = addedVerts = 0;

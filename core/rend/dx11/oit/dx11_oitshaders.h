@@ -41,7 +41,7 @@ public:
 	const ComPtr<ID3D11PixelShader>& getFinalShader(bool dithering);
 	const ComPtr<ID3D11PixelShader>& getTrModVolShader(int type);
 	const ComPtr<ID3D11VertexShader>& getFinalVertexShader();
-	const ComPtr<ID3D11PixelShader>& getSSAOShader();
+	const ComPtr<ID3D11PixelShader>& getSSAOShader(bool blurPass);
 
 	void term()
 	{
@@ -58,7 +58,8 @@ public:
 			shader.reset();
 		clearShader.reset();
 		finalVertexShader.reset();
-		ssaoShader.reset();
+		for (auto& shader : ssaoShaders)
+			shader.reset();
 		device.reset();
 	}
 	ComPtr<ID3DBlob> getVertexShaderBlob();
@@ -81,7 +82,7 @@ private:
 	ComPtr<ID3D11PixelShader> finalShaders[2];
 	ComPtr<ID3D11PixelShader> clearShader;
 	ComPtr<ID3D11VertexShader> finalVertexShader;
-	ComPtr<ID3D11PixelShader> ssaoShader;
+	ComPtr<ID3D11PixelShader> ssaoShaders[2];
 	pD3DCompile D3DCompile = nullptr;
 	int maxLayers = 0;
 

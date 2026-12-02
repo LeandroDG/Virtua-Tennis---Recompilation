@@ -129,6 +129,10 @@ struct DX11OITRenderer : public DX11Renderer
 			device->CreateShaderResourceView(depthStencilTex2, &viewDesc, &depthView.get());
 
 			createDepthTexAndView(depthTex, depthTexView, maxWidth, maxHeight, DXGI_FORMAT_R32G8X24_TYPELESS);
+
+			ssaoTex.reset();
+			ssaoRenderTarget.reset();
+			ssaoTextureView.reset();
 		}
 		else if (!depthTex)
 			createDepthTexAndView(depthTex, depthTexView, maxWidth, maxHeight, DXGI_FORMAT_R32G8X24_TYPELESS);
@@ -150,6 +154,9 @@ struct DX11OITRenderer : public DX11Renderer
 	void Term() override
 	{
 		ssaoConstants.reset();
+		ssaoTextureView.reset();
+		ssaoRenderTarget.reset();
+		ssaoTex.reset();
 		vtxPolyConstants.reset();
 		finalInputLayout.reset();
 		mainInputLayout.reset();
@@ -466,7 +473,28 @@ struct DX11OITRenderer : public DX11Renderer
 		constexpr float tanHalfFov = 0.45f;
 		constexpr float radius = 30.f;
 		constexpr float intensity = 2.f;
-		constexpr float bias = 0.15f;
+		constexpr float bias = 0.2f;
+
+		if (!ssaoTex)
+		{
+			D3D11_TEXTURE2D_DESC desc{};
+			desc.Width = maxWidth;
+			desc.Height = maxHeight;
+			desc.ArraySize = 1;
+			desc.SampleDesc.Count = 1;
+			desc.Usage = D3D11_USAGE_DEFAULT;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+			desc.Format = DXGI_FORMAT_R8_UNORM;
+			desc.MipLevels = 1;
+			if (FAILED(device->CreateTexture2D(&desc, nullptr, &ssaoTex.get()))
+					|| FAILED(device->CreateRenderTargetView(ssaoTex, nullptr, &ssaoRenderTarget.get()))
+					|| FAILED(device->CreateShaderResourceView(ssaoTex, nullptr, &ssaoTextureView.get())))
+			{
+				WARN_LOG(RENDERER, "SSAO texture creation failed");
+				ssaoTex.reset();
+				return;
+			}
+		}
 
 		SSAOConstants constants;
 		constants.invViewport[0] = 1.f / width;
@@ -488,21 +516,29 @@ struct DX11OITRenderer : public DX11Renderer
 		D3D11_RECT rect { 0, 0, (LONG)width, (LONG)height };
 		deviceContext->RSSetScissorRects(1, &rect);
 
-		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &opaqueRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
-		// opaque color *= ao
-		deviceContext->OMSetBlendState(blendStates.getState(true, 0, 2), nullptr, 0xffffffff);
 		deviceContext->OMSetDepthStencilState(depthStencilStates.getState(false, false, 0, false), 0);
 		setCullMode(0);
 		deviceContext->PSSetShaderResources(0, 1, &depthView.get());
 		deviceContext->PSSetConstantBuffers(3, 1, &ssaoConstants.get());
 		deviceContext->IASetInputLayout(finalInputLayout);
 		deviceContext->VSSetShader(shaders.getFinalVertexShader(), nullptr, 0);
-		deviceContext->PSSetShader(shaders.getSSAOShader(), nullptr, 0);
 		deviceContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+
+		// Pass 1: raw occlusion
+		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &ssaoRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
+		deviceContext->OMSetBlendState(blendStates.getState(false), nullptr, 0xffffffff);
+		deviceContext->PSSetShader(shaders.getSSAOShader(false), nullptr, 0);
 		deviceContext->Draw(4, 0);
 
-		ID3D11ShaderResourceView * const nullView = nullptr;
-		deviceContext->PSSetShaderResources(0, 1, &nullView);
+		// Pass 2: blur, opaque color *= ao
+		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &opaqueRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
+		deviceContext->OMSetBlendState(blendStates.getState(true, 0, 2), nullptr, 0xffffffff);
+		deviceContext->PSSetShaderResources(1, 1, &ssaoTextureView.get());
+		deviceContext->PSSetShader(shaders.getSSAOShader(true), nullptr, 0);
+		deviceContext->Draw(4, 0);
+
+		ID3D11ShaderResourceView * const nullViews[2] {};
+		deviceContext->PSSetShaderResources(0, 2, nullViews);
 		deviceContext->IASetInputLayout(mainInputLayout);
 		if (scissorCount == 1)
 			deviceContext->RSSetScissorRects(1, &savedScissor);
@@ -795,6 +831,9 @@ private:
 	ComPtr<ID3D11InputLayout> finalInputLayout;
 	ComPtr<ID3D11Buffer> vtxPolyConstants;
 	ComPtr<ID3D11Buffer> ssaoConstants;
+	ComPtr<ID3D11Texture2D> ssaoTex;
+	ComPtr<ID3D11RenderTargetView> ssaoRenderTarget;
+	ComPtr<ID3D11ShaderResourceView> ssaoTextureView;
 	int64_t pixelBufferSize = 0;
 	u32 maxWidth = 0;
 	u32 maxHeight = 0;

@@ -694,6 +694,7 @@ float4 main(uint vertexId : SV_VertexID) : SV_Position
 // rebuilt from the opaque depth buffer (log2-encoded 1/w, see getFragDepth) and an assumed fov.
 static const char OITSSAOShaderSource[] = R"(
 Texture2D<float> depthTex : register(t0);
+Texture2D<float> aoTex : register(t1);
 
 cbuffer ssaoConstants : register(b3)
 {
@@ -720,7 +721,8 @@ float3 viewPos(float2 p, float z)
 	return float3((p * invViewport * 2.f - 1.f) * projScale * z, z);
 }
 
-float4 main(float4 pos : SV_Position) : SV_Target
+// Pass 1: raw occlusion, noisy (4x4 interleaved rotation pattern)
+float ssao(float4 pos : SV_Position) : SV_Target
 {
 	float2 c = floor(pos.xy) + 0.5f;
 	float z = viewDepth(c);
@@ -742,8 +744,11 @@ float4 main(float4 pos : SV_Position) : SV_Target
 		return 1.f;
 	rPx = min(rPx, 0.15f / invViewport.y);
 
-	// Per-pixel rotation of the sample spiral (interleaved gradient noise)
-	float rot = 6.2831853f * frac(52.9829189f * frac(dot(c, float2(0.06711056f, 0.00583715f))));
+	// Rotate the sample spiral with a 4x4 Bayer pattern: every 4x4 block holds all 16 rotations,
+	// so the 4x4 blur pass averages the noise out completely
+	static const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+	uint2 ic = uint2(c) & 3u;
+	float rot = 6.2831853f * (bayer[ic.y * 4u + ic.x] + 0.5f) / 16.f;
 	float occlusion = 0.f;
 	[unroll]
 	for (int i = 0; i < SAMPLES; i++)
@@ -759,7 +764,30 @@ float4 main(float4 pos : SV_Position) : SV_Target
 		float falloff = saturate(1.f - vv / (radius * radius));
 		occlusion += saturate(dot(v, n) * rsqrt(vv + 1e-6f) - bias) * falloff;
 	}
-	float ao = saturate(1.f - intensity * occlusion / SAMPLES);
+	return saturate(1.f - intensity * occlusion / SAMPLES);
+}
+
+// Pass 2: 4x4 depth-aware blur, output multiplied onto the opaque layer
+float4 blur(float4 pos : SV_Position) : SV_Target
+{
+	float2 c = floor(pos.xy) + 0.5f;
+	float z = viewDepth(c);
+	if (z == 0.f)
+		return 1.f;
+	float sum = 0.f;
+	float weights = 0.f;
+	[unroll]
+	for (int y = -2; y < 2; y++)
+		[unroll]
+		for (int x = -2; x < 2; x++)
+		{
+			float2 q = c + float2(x, y);
+			float zq = viewDepth(q);
+			float w = zq == 0.f ? 0.f : saturate(1.f - abs(zq - z) / (0.02f * z));
+			sum += aoTex.Load(int3(q, 0)) * w;
+			weights += w;
+		}
+	float ao = weights > 0.f ? sum / weights : aoTex.Load(int3(c, 0));
 	return float4(ao, ao, ao, 1.f);
 }
 )";
@@ -1056,11 +1084,11 @@ const ComPtr<ID3D11VertexShader>& DX11OITShaders::getFinalVertexShader()
 	return finalVertexShader;
 }
 
-const ComPtr<ID3D11PixelShader>& DX11OITShaders::getSSAOShader()
+const ComPtr<ID3D11PixelShader>& DX11OITShaders::getSSAOShader(bool blurPass)
 {
-	if (!ssaoShader)
-		ssaoShader = compilePS(OITSSAOShaderSource, "main", nullptr);
-	return ssaoShader;
+	if (!ssaoShaders[blurPass])
+		ssaoShaders[blurPass] = compilePS(OITSSAOShaderSource, blurPass ? "blur" : "ssao", nullptr);
+	return ssaoShaders[blurPass];
 }
 
 const ComPtr<ID3D11PixelShader>& DX11OITShaders::getTrModVolShader(int type)

@@ -66,7 +66,8 @@ static EShLanguage translateShaderStage(vk::ShaderStageFlagBits stage)
 	}
 }
 
-static bool GLSLtoSPV(const vk::ShaderStageFlagBits shaderType, std::string const& glslShader, std::vector<unsigned int> &spvShader)
+static bool GLSLtoSPV(const vk::ShaderStageFlagBits shaderType, std::string const& glslShader, std::vector<unsigned int> &spvShader,
+		bool spirv14 = false)
 {
 	EShLanguage stage = translateShaderStage(shaderType);
 
@@ -75,6 +76,12 @@ static bool GLSLtoSPV(const vk::ShaderStageFlagBits shaderType, std::string cons
 
 	glslang::TShader shader(stage);
 	shader.setStrings(shaderStrings, 1);
+	if (spirv14)
+	{
+		shader.setEnvInput(glslang::EShSourceGlsl, stage, glslang::EShClientVulkan, 100);
+		shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_1);
+		shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_4);
+	}
 
 	// Enable SPIR-V and Vulkan rules when parsing GLSL
 	EShMessages messages = static_cast<EShMessages>(EShMsgSpvRules | EShMsgVulkanRules);
@@ -110,6 +117,15 @@ vk::UniqueShaderModule ShaderCompiler::Compile(vk::ShaderStageFlagBits shaderSta
 	bool ok = GLSLtoSPV(shaderStage, shaderText, shaderSPV);
 	verify(ok);
 
+	return VulkanContext::Instance()->GetDevice().createShaderModuleUnique
+			(vk::ShaderModuleCreateInfo(vk::ShaderModuleCreateFlags(), shaderSPV));
+}
+
+vk::UniqueShaderModule ShaderCompiler::CompileSpirv14(vk::ShaderStageFlagBits shaderStage, std::string const& shaderText)
+{
+	std::vector<unsigned int> shaderSPV;
+	if (!GLSLtoSPV(shaderStage, shaderText, shaderSPV, true))
+		return {};
 	return VulkanContext::Instance()->GetDevice().createShaderModuleUnique
 			(vk::ShaderModuleCreateInfo(vk::ShaderModuleCreateFlags(), shaderSPV));
 }

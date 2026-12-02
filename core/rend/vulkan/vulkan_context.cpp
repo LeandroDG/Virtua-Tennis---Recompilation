@@ -501,6 +501,26 @@ bool VulkanContext::InitDevice()
 			// Enable VK_EXT_provoking_vertex if available
 			provokingVertexSupported = tryAddDeviceExtension(vk::EXTProvokingVertexExtensionName);
 			bufferDeviceAddressSupported = tryAddDeviceExtension(vk::KHRBufferDeviceAddressExtensionName);
+			if (config::RayTracing && bufferDeviceAddressSupported)
+			{
+				// Ray queries from fragment shaders (rend.RayTracing). The 1.2 extensions they depend on
+				// are enabled explicitly since the instance targets Vulkan 1.1.
+				const auto has = [&supportedExtensions](const char *name) { return supportedExtensions.count(name) != 0; };
+				if (has(vk::KHRAccelerationStructureExtensionName) && has(vk::KHRRayQueryExtensionName)
+						&& has(vk::KHRDeferredHostOperationsExtensionName) && has(vk::KHRSpirv14ExtensionName)
+						&& has(vk::KHRShaderFloatControlsExtensionName) && has(vk::EXTDescriptorIndexingExtensionName))
+				{
+					tryAddDeviceExtension(vk::KHRDeferredHostOperationsExtensionName);
+					tryAddDeviceExtension(vk::KHRShaderFloatControlsExtensionName);
+					tryAddDeviceExtension(vk::KHRSpirv14ExtensionName);
+					tryAddDeviceExtension(vk::EXTDescriptorIndexingExtensionName);
+					tryAddDeviceExtension(vk::KHRAccelerationStructureExtensionName);
+					tryAddDeviceExtension(vk::KHRRayQueryExtensionName);
+					rayQuerySupported = true;
+				}
+				else
+					NOTICE_LOG(RENDERER, "Ray tracing requested but ray query extensions unavailable");
+			}
 		}
 		bool googleTimingSupported = false;
 #if defined(SWAPPY)
@@ -514,7 +534,9 @@ bool VulkanContext::InitDevice()
 		vk::StructureChain<
 			vk::PhysicalDeviceFeatures2,
 			vk::PhysicalDeviceProvokingVertexFeaturesEXT,
-			vk::PhysicalDeviceBufferDeviceAddressFeaturesKHR
+			vk::PhysicalDeviceBufferDeviceAddressFeaturesKHR,
+			vk::PhysicalDeviceAccelerationStructureFeaturesKHR,
+			vk::PhysicalDeviceRayQueryFeaturesKHR
 		> featuresChainHelper;
 
 		vk::PhysicalDeviceFeatures2& featuresChain = featuresChainHelper.get();
@@ -530,6 +552,13 @@ bool VulkanContext::InitDevice()
 		if (!bufferDeviceAddressSupported)
 		{
 			featuresChainHelper.unlink<vk::PhysicalDeviceBufferDeviceAddressFeaturesKHR>();
+		}
+		auto& accelStructFeatures = featuresChainHelper.get<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+		auto& rayQueryFeatures = featuresChainHelper.get<vk::PhysicalDeviceRayQueryFeaturesKHR>();
+		if (!rayQuerySupported)
+		{
+			featuresChainHelper.unlink<vk::PhysicalDeviceAccelerationStructureFeaturesKHR>();
+			featuresChainHelper.unlink<vk::PhysicalDeviceRayQueryFeaturesKHR>();
 		}
 		
 		// Get the physical device's features
@@ -552,6 +581,16 @@ bool VulkanContext::InitDevice()
 		{
 			bufferDeviceAddressSupported &= bufferDeviceAddressFeatures.bufferDeviceAddress;
 			NOTICE_LOG(RENDERER, "bufferDeviceAddressSupported %d", bufferDeviceAddressSupported);
+		}
+		if (rayQuerySupported)
+		{
+			rayQuerySupported &= bufferDeviceAddressSupported && accelStructFeatures.accelerationStructure && rayQueryFeatures.rayQuery;
+			// only request what is used
+			accelStructFeatures.accelerationStructureCaptureReplay = false;
+			accelStructFeatures.accelerationStructureIndirectBuild = false;
+			accelStructFeatures.accelerationStructureHostCommands = false;
+			accelStructFeatures.descriptorBindingAccelerationStructureUpdateAfterBind = false;
+			NOTICE_LOG(RENDERER, "rayQuerySupported %d", rayQuerySupported);
 		}
 
 		samplerAnisotropy = features.samplerAnisotropy;

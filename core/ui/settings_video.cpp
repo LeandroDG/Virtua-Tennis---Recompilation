@@ -270,6 +270,11 @@ void gui_settings_video()
     		OptionCheckbox(T("Ambient Occlusion (SSAO)"), config::SSAO,
     				T("Experimental. Adds soft contact shadows where surfaces meet (players' feet, net posts, stands). DirectX 11 and Vulkan."));
     	}
+    	{
+    		DisabledScope _(config::RendererType != RenderType::Vulkan);
+    		OptionCheckbox(T("Ray-traced shadows"), config::RayTracing,
+    				T("Experimental, Virtua Tennis 2 only. Casts shadows from the game's light with hardware ray tracing (Vulkan, GPU with ray query support). Restart the game after changing it."));
+    	}
 #endif
     }
 	if (perPixel)

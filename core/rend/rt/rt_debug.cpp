@@ -100,16 +100,28 @@ void debugCapture(const rend_context& ctx)
 				continue;
 			fprintf(f, "# %s %zu isp %08x tsp %08x tcw %08x pcw %08x tex %d\n", name, i,
 					pp.isp.full, pp.tsp.full, pp.tcw.full, pp.pcw.full, pp.texture != nullptr);
-			for (u32 j = 0; j + 2 < pp.count; j++)
+			// strips separated by primitive restart indices
+			u32 stripPos = 0;
+			u32 prev[2] {};
+			for (u32 j = 0; j < pp.count; j++)
 			{
-				u32 a = ctx.idx[pp.first + j];
-				u32 b = ctx.idx[pp.first + j + 1];
-				u32 c = ctx.idx[pp.first + j + 2];
-				if (a == b || b == c || a == c)
+				const u32 v = ctx.idx[pp.first + j];
+				if (v >= ctx.verts.size())
+				{
+					stripPos = 0;
 					continue;
-				if (j & 1)
-					std::swap(a, b);
-				fprintf(f, "f %u %u %u\n", a + 1, b + 1, c + 1);
+				}
+				if (stripPos >= 2)
+				{
+					u32 a = prev[0], b = prev[1];
+					if (stripPos & 1)
+						std::swap(a, b);
+					if (a != b && b != v && a != v)
+						fprintf(f, "f %u %u %u\n", a + 1, b + 1, v + 1);
+				}
+				prev[0] = prev[1];
+				prev[1] = v;
+				stripPos++;
 			}
 		}
 	};

@@ -252,7 +252,7 @@ public:
 			screenDrawer.SetCommandPool(&texCommandPool);
 			BaseInit(screenDrawer.GetRenderPass());
 			emulateFramebuffer = config::EmulateFramebuffer;
-			ssao = config::SSAO;
+			ssao = config::SSAO || config::RayTracing;
 
 			return true;
 		} catch (const vk::SystemError& e) {
@@ -279,7 +279,7 @@ public:
 	void Process(TA_context* ctx) override
 	{
 		try {
-			if (emulateFramebuffer != config::EmulateFramebuffer || ssao != config::SSAO)
+			if (emulateFramebuffer != config::EmulateFramebuffer || ssao != (config::SSAO || config::RayTracing))
 			{
 				screenDrawer.EndRenderPass();
 				VulkanContext::Instance()->WaitIdle();
@@ -287,7 +287,7 @@ public:
 				screenDrawer.Init(&samplerManager, &shaderManager, viewport);
 				BaseInit(screenDrawer.GetRenderPass());
 				emulateFramebuffer = config::EmulateFramebuffer;
-				ssao = config::SSAO;
+				ssao = config::SSAO || config::RayTracing;
 			}
 			else if (ctx->rend.isRTT) {
 				screenDrawer.EndRenderPass();

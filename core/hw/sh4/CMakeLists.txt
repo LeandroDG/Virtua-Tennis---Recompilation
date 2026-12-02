@@ -2,6 +2,7 @@ target_sources(${PROJECT_NAME} PRIVATE
         dyna/aot_emit.cpp
         aot/aot_executor.cpp
         aot/aot_rt_capture.cpp
+        aot/aot_rt_capture.h
         aot/aot_boot.cpp
         aot/aot_static.cpp
         aot/aot_game.cpp

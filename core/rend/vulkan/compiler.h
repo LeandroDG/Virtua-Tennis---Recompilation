@@ -27,6 +27,8 @@ public:
 	static void Init();
 	static void Term();
 	static vk::UniqueShaderModule Compile(vk::ShaderStageFlagBits shaderStage, std::string const& shaderText);
+	// SPIR-V 1.4 target (needed by ray queries); returns a null module on failure instead of aborting
+	static vk::UniqueShaderModule CompileSpirv14(vk::ShaderStageFlagBits shaderStage, std::string const& shaderText);
 private:
 	static int initCount;
 };

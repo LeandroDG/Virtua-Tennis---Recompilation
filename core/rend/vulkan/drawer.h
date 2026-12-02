@@ -24,6 +24,7 @@
 #include "buffer.h"
 #include "commandpool.h"
 #include "ssao.h"
+#include "rt_shadows.h"
 #include "pipeline.h"
 #include "shaders.h"
 #include "texture.h"
@@ -226,6 +227,7 @@ public:
 		descriptorSets.term();
 		mainBuffers.clear();
 		ssao.term();
+		rtShadows.term();
 	}
 
 	bool Draw(const Texture *fogTexture, const Texture *paletteTexture);
@@ -258,16 +260,20 @@ protected:
 
 	int GetCurrentImage() const { return imageIndex; }
 
-	// SSAO: the render pass is begun as the first half of a split one (see VulkanSSAO) and
-	// SplitForSSAO() continues with the second half after the opaque geometry
+	// SSAO and ray-traced shadows: the render pass is begun as the first half of a split one (see
+	// VulkanSSAO) and SplitForSSAO() continues with the second half after the opaque geometry
 	virtual bool SplitForSSAO() { return false; }
+	// The depth buffer must be readable
+	static bool PostOpaquePassWanted() { return config::SSAO || config::RayTracing; }
 	void resumeAfterSSAO(bool applyAO, vk::RenderPass after, vk::Framebuffer framebuffer, vk::ImageView colorView,
 			vk::ImageView depthView, const vk::Extent2D& extent)
 	{
 		ssaoPending = false;
 		currentCommandBuffer.endRenderPass();
-		if (applyAO)
+		if (applyAO && config::SSAO)
 			ssao.apply(currentCommandBuffer, colorView, depthView, extent, commandPool);
+		if (applyAO && VulkanRTShadows::active())
+			rtShadows.apply(currentCommandBuffer, colorView, depthView, extent, *rendContext, matrices.GetViewportMatrix(), commandPool);
 		currentCommandBuffer.beginRenderPass(vk::RenderPassBeginInfo(after, framebuffer, vk::Rect2D({ 0, 0 }, extent)), vk::SubpassContents::eInline);
 		currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)extent.width, (float)extent.height, 1.0f, 0.0f));
 		currentCommandBuffer.setScissor(0, baseScissor);
@@ -278,6 +284,7 @@ protected:
 	SamplerManager *samplerManager = nullptr;
 	bool renderPassStarted = false;
 	VulkanSSAO ssao;
+	VulkanRTShadows rtShadows;
 	bool ssaoPending = false;
 
 private:

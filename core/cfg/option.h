@@ -438,6 +438,7 @@ extern Option<bool> SuperWidescreen;
 extern Option<bool> ShowFPS;
 extern Option<bool> Fxaa;
 extern Option<bool> SSAO;
+extern Option<bool> RayTracing;
 extern Option<bool> RenderToTextureBuffer;
 extern Option<bool> TranslucentPolygonDepthMask;
 extern Option<bool> ModifierVolumes;

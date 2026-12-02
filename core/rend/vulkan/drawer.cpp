@@ -445,14 +445,14 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 	commandBuffer.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
 
 	if (!depthAttachment || width > depthAttachment->getExtent().width || height > depthAttachment->getExtent().height
-			|| depthSampled != config::SSAO)
+			|| depthSampled != PostOpaquePassWanted())
 	{
 		if (!depthAttachment)
 			depthAttachment = std::make_unique<FramebufferAttachment>(context->GetPhysicalDevice(), device);
 		else
 			GetContext()->WaitIdle();
-		// SSAO samples the depth buffer
-		depthSampled = config::SSAO;
+		// SSAO and RT shadows sample the depth buffer
+		depthSampled = PostOpaquePassWanted();
 		const u32 depthWidth = std::max(width, depthAttachment->getExtent().width);
 		const u32 depthHeight = std::max(height, depthAttachment->getExtent().height);
 		depthAttachment->Init(depthWidth, depthHeight, GetContext()->GetDepthFormat(),
@@ -563,7 +563,7 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 
 bool TextureDrawer::SplitForSSAO()
 {
-	if (!ssaoPending || !config::SSAO)
+	if (!ssaoPending)
 		return false;
 	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], rttColorView,
 			depthAttachment->GetImageView(), vk::Extent2D(width, height));
@@ -648,8 +648,8 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
 	{
 		depthAttachment = std::make_unique<FramebufferAttachment>(
 				GetContext()->GetPhysicalDevice(), GetContext()->GetDevice());
-		// SSAO samples the depth buffer
-		depthSampled = config::SSAO;
+		// SSAO and RT shadows sample the depth buffer
+		depthSampled = PostOpaquePassWanted();
 		depthAttachment->Init(viewport.width, viewport.height, GetContext()->GetDepthFormat(),
 				vk::ImageUsageFlagBits::eDepthStencilAttachment
 					| (depthSampled ? vk::ImageUsageFlagBits::eSampled : vk::ImageUsageFlagBits::eTransientAttachment),
@@ -765,7 +765,7 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
 		const bool clear = clearNeeded[GetCurrentImage()] || rendContext->clearFramebuffer;
 		vk::RenderPass renderPass = clear ? *renderPassClear : *renderPassLoad;
 		clearNeeded[GetCurrentImage()] = false;
-		ssaoPending = depthSampled && config::SSAO;
+		ssaoPending = depthSampled && PostOpaquePassWanted();
 		if (ssaoPending)
 			renderPass = clear ? *ssaoClearRenderPass : *ssaoRenderPasses.before;
 		const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };

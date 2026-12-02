@@ -381,6 +381,7 @@ void SetMVS_Mode(ModifierVolumeMode mv_mode, ISP_Modvol ispc);
 
 GLuint BindRTT(bool withDepthBuffer = true);
 void ReadRTTBuffer();
+void termHiresRtt();
 void glReadFramebuffer(const FramebufferInfo& info);
 GLuint init_output_framebuffer(int width, int height);
 void writeFramebufferToVRAM();

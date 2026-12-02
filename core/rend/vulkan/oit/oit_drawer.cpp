@@ -19,6 +19,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "oit_drawer.h"
+#include "../hires_rtt_vk.h"
 #include "hw/pvr/pvr_mem.h"
 #include "rend/sorter.h"
 
@@ -661,13 +662,25 @@ void OITTextureDrawer::EndFrame()
 	u32 fbw = rendContext->framebufferWidth;
 	u32 fbh = rendContext->framebufferHeight;
 
+	const int scale = std::max(1, rendContext->rttScale);
+
 	if (config::RenderToTextureBuffer)
 	{
-		vk::BufferImageCopy copyRegion(0, fbw, fbh,
-				vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1), vk::Offset3D(0, 0, 0),
-				vk::Extent3D(fbw, fbh, 1));
-		currentCommandBuffer.copyImageToBuffer(colorAttachment->GetImage(), vk::ImageLayout::eTransferSrcOptimal,
-				*colorAttachment->GetBufferData()->buffer, copyRegion);
+		if (scale > 1)
+		{
+			// High-resolution pass: box-filtered down to the native size for VRAM
+			hiresRttCache.downsample(currentCommandBuffer, colorAttachment->GetImage(), *colorAttachment->GetBufferData()->buffer, fbw, fbh, scale);
+			fbw /= scale;
+			fbh /= scale;
+		}
+		else
+		{
+			vk::BufferImageCopy copyRegion(0, fbw, fbh,
+					vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1), vk::Offset3D(0, 0, 0),
+					vk::Extent3D(fbw, fbh, 1));
+			currentCommandBuffer.copyImageToBuffer(colorAttachment->GetImage(), vk::ImageLayout::eTransferSrcOptimal,
+					*colorAttachment->GetBufferData()->buffer, copyRegion);
+		}
 
 		vk::BufferMemoryBarrier bufferMemoryBarrier(
 				vk::AccessFlagBits::eTransferWrite,
@@ -695,6 +708,8 @@ void OITTextureDrawer::EndFrame()
 		tmpBuf.init(fbw, fbh);
 		colorAttachment->GetBufferData()->download(fbw * fbh * 4, tmpBuf.data());
 		WriteTextureToVRam(fbw, fbh, (u8 *)tmpBuf.data(), dst, rendContext->fb_W_CTRL, rendContext->fb_W_LINESTRIDE * 8, rendContext->fbClip);
+		if (scale > 1)
+			hiresRttCache.store(*rendContext, textureAddr, fbw, fbh, scale, commandPool);
 	}
 	else
 	{

@@ -24,6 +24,7 @@
 #include "rend/sorter.h"
 
 #include <memory>
+#include <xxhash.h>
 
 void os_VideoRoutingTermDX();
 
@@ -173,6 +174,12 @@ bool DX11Renderer::Init()
 void DX11Renderer::Term()
 {
 	rttStagingTex.reset();
+	hiresRtts.clear();
+	rttTexturePool.clear();
+	rttViewPool.clear();
+	rttMipView.reset();
+	rttMipTex.reset();
+	alphaOnlyBlend.reset();
 	NOTICE_LOG(RENDERER, "DX11 renderer terminating");
 #ifdef VIDEO_ROUTING
 	os_VideoRoutingTermDX();
@@ -298,6 +305,20 @@ bool DX11Renderer::ensureBufferSize(ComPtr<ID3D11Buffer>& buffer, D3D11_BIND_FLA
 
 BaseTextureCacheData *DX11Renderer::GetTexture(TSP tsp, TCW tcw, int area)
 {
+	if (!hiresRtts.empty())
+	{
+		// Without the VRAM copy (option turned off), passes no longer replace or invalidate the entries
+		if (!config::RenderToTextureBuffer || !config::RttHiRes)
+		{
+			hiresRtts.clear();
+		}
+		else
+		{
+			DX11Texture *hires = getHiresRtt(tsp, tcw);
+			if (hires != nullptr)
+				return hires;
+		}
+	}
 	//lookup texture
 	DX11Texture* tf = texCache.getTextureCacheData(tsp, tcw, area);
 
@@ -1083,8 +1104,13 @@ void DX11Renderer::prepareRttRenderTarget(u32 texAddress)
 	DEBUG_LOG(RENDERER, "RTT packmode=%d stride=%d - %d x %d @ %06x",
 			rendContext->fb_W_CTRL.fb_packmode, rendContext->fb_W_LINESTRIDE * 8, fbw, fbh, texAddress);
 
-	createTexAndRenderTarget(rttTexture, rttRenderTarget, fbw, fbh);
-	createDepthTexAndView(rttDepthTex, rttDepthTexView, fbw, fbh);
+	if (rendContext->rttScale <= 1 || !takePooledRttTexture(fbw, fbh))
+		createTexAndRenderTarget(rttTexture, rttRenderTarget, fbw, fbh);
+	D3D11_TEXTURE2D_DESC depthDesc{};
+	if (rttDepthTex)
+		rttDepthTex->GetDesc(&depthDesc);
+	if (!rttDepthTex || depthDesc.Width != fbw || depthDesc.Height != fbh)
+		createDepthTexAndView(rttDepthTex, rttDepthTexView, fbw, fbh);
 	deviceContext->ClearDepthStencilView(rttDepthTexView, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
 	deviceContext->OMSetRenderTargets(1, &rttRenderTarget.get(), rttDepthTexView);
 
@@ -1099,12 +1125,17 @@ void DX11Renderer::prepareRttRenderTarget(u32 texAddress)
 
 void DX11Renderer::readRttRenderTarget(u32 texAddress)
 {
-	u32 w = rendContext->framebufferWidth;
-	u32 h = rendContext->framebufferHeight;
+	const int scale = std::max(1, rendContext->rttScale);
+	u32 w = rendContext->framebufferWidth / scale;
+	u32 h = rendContext->framebufferHeight / scale;
 	if (config::RenderToTextureBuffer)
 	{
 		D3D11_TEXTURE2D_DESC desc;
 		rttTexture->GetDesc(&desc);
+		desc.Width = w;
+		desc.Height = h;
+		desc.MipLevels = 1;
+		desc.MiscFlags = 0;
 		desc.Usage = D3D11_USAGE_STAGING;
 		desc.BindFlags = 0;
 		desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -1129,7 +1160,42 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 			}
 		}
 		ComPtr<ID3D11Texture2D>& stagingTex = rttStagingTex;
-		deviceContext->CopyResource(stagingTex, rttTexture);
+		if (scale > 1)
+		{
+			// Box-filter the high-resolution pass down to the native size with the GPU mipmap chain
+			UINT level = 0;
+			while ((1 << level) < scale)
+				level++;
+			D3D11_TEXTURE2D_DESC mipDesc{};
+			if (rttMipTex)
+				rttMipTex->GetDesc(&mipDesc);
+			if (!rttMipTex || mipDesc.Width != rendContext->framebufferWidth || mipDesc.Height != rendContext->framebufferHeight
+					|| mipDesc.MipLevels != level + 1)
+			{
+				rttMipView.reset();
+				rttMipTex.reset();
+				rttTexture->GetDesc(&mipDesc);
+				mipDesc.MipLevels = level + 1;
+				mipDesc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+				mipDesc.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+				if (FAILED(device->CreateTexture2D(&mipDesc, nullptr, &rttMipTex.get()))
+						|| FAILED(device->CreateShaderResourceView(rttMipTex, nullptr, &rttMipView.get())))
+				{
+					WARN_LOG(RENDERER, "RTT mipmap texture creation failed");
+					rttMipView.reset();
+					rttMipTex.reset();
+					return;
+				}
+			}
+			deviceContext->CopySubresourceRegion(rttMipTex, 0, 0, 0, 0, rttTexture, 0, nullptr);
+			deviceContext->GenerateMips(rttMipView);
+			D3D11_BOX box{ 0, 0, 0, w, h, 1 };
+			deviceContext->CopySubresourceRegion(stagingTex, 0, 0, 0, 0, rttMipTex, level, &box);
+		}
+		else
+		{
+			deviceContext->CopyResource(stagingTex, rttTexture);
+		}
 
 		PixelBuffer<u32>& tmp_buf = rttReadBuf;
 		if (rttReadW != w || rttReadH != h)
@@ -1165,6 +1231,8 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 
 		u16 *dst = (u16 *)&vram[texAddress];
 		WriteTextureToVRam<2, 1, 0, 3>(w, h, (u8 *)tmp_buf.data(), dst, rendContext->fb_W_CTRL, rendContext->fb_W_LINESTRIDE * 8, rendContext->fbClip);
+		if (scale > 1)
+			storeHiresRtt(texAddress, w, h, scale);
 	}
 	else
 	{
@@ -1189,6 +1257,205 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 			texture->unprotectVRam();
 		}
 	}
+}
+
+bool DX11Renderer::takePooledRttTexture(u32 width, u32 height)
+{
+	for (auto it = rttTexturePool.begin(); it != rttTexturePool.end(); ++it)
+	{
+		D3D11_TEXTURE2D_DESC desc;
+		(*it)->GetDesc(&desc);
+		if (desc.Width != width || desc.Height != height)
+			continue;
+		rttTexture = *it;
+		rttTexturePool.erase(it);
+		rttRenderTarget.reset();
+		if (FAILED(device->CreateRenderTargetView(rttTexture, nullptr, &rttRenderTarget.get())))
+		{
+			rttTexture.reset();
+			return false;
+		}
+		FLOAT black[4] = { 0.f, 0.f, 0.f, 0.f };
+		deviceContext->ClearRenderTargetView(rttRenderTarget, black);
+		return true;
+	}
+	return false;
+}
+
+u64 DX11Renderer::hashRttVram(u32 address, u32 width, u32 height, u32 stride) const
+{
+	u64 hash = 0;
+	for (u32 y = 0; y < height; y++)
+	{
+		u32 rowAddr = (address + y * stride * 2) & VRAM_MASK;
+		u32 len = std::min(width * 2, VRAM_SIZE - rowAddr);
+		hash = XXH64(&vram[rowAddr], len, hash);
+	}
+	return hash;
+}
+
+void DX11Renderer::storeHiresRtt(u32 texAddress, u32 width, u32 height, int scale)
+{
+	const u32 stride = rendContext->fb_W_LINESTRIDE * 4;	// in 16-bit pixels
+	auto it = std::find_if(hiresRtts.begin(), hiresRtts.end(), [texAddress](const HiresRtt& e) { return e.address == texAddress; });
+	if (it == hiresRtts.end())
+	{
+		// A pass overlapping an older one replaces it
+		const u32 end = texAddress + stride * 2 * height;
+		hiresRtts.erase(std::remove_if(hiresRtts.begin(), hiresRtts.end(), [&](HiresRtt& e) {
+			if (e.address >= end || texAddress >= e.address + e.stride * 2 * e.height)
+				return false;
+			recycleHiresViews(e);
+			return true;
+		}), hiresRtts.end());
+		if (hiresRtts.size() >= 8)
+		{
+			recycleHiresViews(hiresRtts.front());
+			hiresRtts.erase(hiresRtts.begin());
+		}
+		hiresRtts.emplace_back();
+		it = hiresRtts.end() - 1;
+	}
+	HiresRtt& e = *it;
+	if (e.texture)
+		addToRttPool(rttTexturePool, e.texture);
+	recycleHiresViews(e);
+	e.address = texAddress;
+	e.packmode = rendContext->fb_W_CTRL.fb_packmode;
+	e.stride = stride;
+	e.width = width;
+	e.height = height;
+	e.scale = scale;
+	e.texture = rttTexture;
+	e.vramHash = hashRttVram(texAddress, width, height, stride);
+	e.checkedFrame = FrameCount;
+	e.valid = true;
+
+	if (e.packmode == 1)
+	{
+		// RGB565 has no alpha: the VRAM copy reads back opaque, so make the big one opaque too
+		if (!alphaOnlyBlend)
+		{
+			D3D11_BLEND_DESC desc{};
+			desc.RenderTarget[0].BlendEnable = FALSE;
+			desc.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA;
+			device->CreateBlendState(&desc, &alphaOnlyBlend.get());
+		}
+		deviceContext->OMSetRenderTargets(1, &rttRenderTarget.get(), nullptr);
+		D3D11_VIEWPORT vp{};
+		vp.Width = (FLOAT)rendContext->framebufferWidth;
+		vp.Height = (FLOAT)rendContext->framebufferHeight;
+		vp.MaxDepth = 1.f;
+		deviceContext->RSSetViewports(1, &vp);
+		deviceContext->OMSetBlendState(alphaOnlyBlend, nullptr, 0xffffffff);
+		quad->draw(whiteTextureView, samplers->getSampler(false));
+	}
+}
+
+// Keeps the sampled-size copies of a pass for the next passes
+void DX11Renderer::recycleHiresViews(HiresRtt& e)
+{
+	for (auto& it : e.views)
+		if (it.second->texture && it.second->texture.get() != e.texture.get())
+			addToRttPool(rttViewPool, it.second->texture);
+	e.views.clear();
+}
+
+// Full: drop the oldest, it may be of a size no longer used (resolution change)
+void DX11Renderer::addToRttPool(std::vector<ComPtr<ID3D11Texture2D>>& pool, const ComPtr<ID3D11Texture2D>& texture)
+{
+	if (pool.size() >= 4)
+		pool.erase(pool.begin());
+	pool.push_back(texture);
+}
+
+DX11Texture *DX11Renderer::getHiresRtt(TSP tsp, TCW tcw)
+{
+	const u32 address = (tcw.TexAddr << 3) & VRAM_MASK;
+	for (HiresRtt& e : hiresRtts)
+	{
+		if (e.address != address)
+			continue;
+		const u32 texW = 8 << tsp.TexU;
+		const u32 texH = 8 << tsp.TexV;
+		const u32 stride = tcw.StrideSel ? (TEXT_CONTROL & 31) * 32 : texW;
+		// Only a lookup in the format the pass was written in gets the big copy: games also read
+		// the same bits back in another format (VT reads its RGB565 pass as ARGB4444 for an effect),
+		// which only the VRAM copy can reproduce.
+		const u32 rttFormat = e.packmode == 1 ? Pixel565 : e.packmode == 2 ? Pixel4444 : Pixel1555;
+		if (!tcw.ScanOrder || tcw.VQ_Comp || tcw.PixelFmt != rttFormat || stride != e.stride)
+			return nullptr;
+		// A small pass sampled as a big texture: not worth a huge copy
+		if (texW * e.scale > 4096 || texH * e.scale > 4096)
+			return nullptr;
+		if (e.checkedFrame != FrameCount)
+		{
+			e.valid = hashRttVram(e.address, e.width, e.height, e.stride) == e.vramHash;
+			e.checkedFrame = FrameCount;
+		}
+		if (!e.valid)
+			return nullptr;
+
+		const u64 key = texW | ((u64)texH << 16) | ((u64)tcw.PixelFmt << 32);
+		std::unique_ptr<DX11Texture>& view = e.views[key];
+		if (!view)
+		{
+			// Texture of the sampled size with the rendered area at the top left, as in VRAM
+			auto tex = std::make_unique<DX11Texture>(tsp, tcw);
+			D3D11_TEXTURE2D_DESC desc;
+			e.texture->GetDesc(&desc);
+			const u32 srcW = desc.Width;
+			const u32 srcH = desc.Height;
+			desc.Width = texW * e.scale;
+			desc.Height = texH * e.scale;
+			desc.MipLevels = 1;
+			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+			desc.MiscFlags = 0;
+			if (desc.Width == srcW && desc.Height == srcH)
+			{
+				tex->texture = e.texture;
+			}
+			else
+			{
+				for (auto it = rttViewPool.begin(); it != rttViewPool.end(); ++it)
+				{
+					D3D11_TEXTURE2D_DESC pooled;
+					(*it)->GetDesc(&pooled);
+					if (pooled.Width == desc.Width && pooled.Height == desc.Height)
+					{
+						tex->texture = *it;
+						rttViewPool.erase(it);
+						break;
+					}
+				}
+				ComPtr<ID3D11RenderTargetView> clearTarget;
+				if ((!tex->texture && FAILED(device->CreateTexture2D(&desc, nullptr, &tex->texture.get())))
+						|| FAILED(device->CreateRenderTargetView(tex->texture, nullptr, &clearTarget.get())))
+				{
+					e.views.erase(key);
+					return nullptr;
+				}
+				// The area outside the pass reads as black
+				FLOAT black[4] = { 0.f, 0.f, 0.f, 0.f };
+				deviceContext->ClearRenderTargetView(clearTarget, black);
+				D3D11_BOX box{ 0, 0, 0, std::min(srcW, desc.Width), std::min(srcH, desc.Height), 1 };
+				deviceContext->CopySubresourceRegion(tex->texture, 0, 0, 0, 0, e.texture, 0, &box);
+			}
+			D3D11_SHADER_RESOURCE_VIEW_DESC viewDesc{};
+			viewDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+			viewDesc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+			viewDesc.Texture2D.MipLevels = 1;
+			if (FAILED(device->CreateShaderResourceView(tex->texture, &viewDesc, &tex->textureView.get())))
+			{
+				e.views.erase(key);
+				return nullptr;
+			}
+			tex->dirty = 0;
+			view = std::move(tex);
+		}
+		return view.get();
+	}
+	return nullptr;
 }
 
 void DX11Renderer::updatePaletteTexture()

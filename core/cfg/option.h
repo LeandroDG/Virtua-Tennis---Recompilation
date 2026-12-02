@@ -465,6 +465,7 @@ extern Option<bool> Fog;
 extern Option<bool> FloatVMUs;
 extern Option<bool> Rotate90;
 extern Option<bool> PerStripSorting;
+extern Option<bool> SmoothModels;	// round sphere meshes (the ball) at render time
 extern Option<bool> DelayFrameSwapping;	// Delay swapping frame until FB_R_SOF matches FB_W_SOF
 extern Option<bool> WidescreenGameHacks;
 extern std::array<Option<int>, 4> CrosshairColor;

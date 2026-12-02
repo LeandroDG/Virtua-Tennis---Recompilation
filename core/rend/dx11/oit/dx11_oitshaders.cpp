@@ -689,121 +689,6 @@ float4 main(uint vertexId : SV_VertexID) : SV_Position
 }
 )";
 
-// Screen-space ambient occlusion, applied to the opaque layer before the translucent a-buffer is
-// resolved. The PVR only gives screen x/y and 1/w per vertex, so view-space positions are
-// rebuilt from the opaque depth buffer (log2-encoded 1/w, see getFragDepth) and an assumed fov.
-static const char OITSSAOShaderSource[] = R"(
-Texture2D<float> depthTex : register(t0);
-Texture2D<float> aoTex : register(t1);
-
-cbuffer ssaoConstants : register(b3)
-{
-	float2 invViewport;	// 1 / render size in pixels
-	float2 projScale;	// view-space x/y per unit of depth at NDC +/-1
-	float radius;		// world units
-	float intensity;
-	float focalPx;		// pixels per world unit at depth 1
-	float bias;
-	float scale;		// full-res pixels per AO pixel
-};
-
-#define SAMPLES 16
-
-float viewDepth(float2 p)
-{
-	float d = depthTex.Load(int3(p, 0));
-	if (d <= 0.f)
-		return 0.f;	// background (cleared depth)
-	return 100000.f / (exp2(d * 34.f) - 1.f);
-}
-
-float3 viewPos(float2 p, float z)
-{
-	return float3((p * invViewport * 2.f - 1.f) * projScale * z, z);
-}
-
-// Full-res pixel centre sampled by AO pixel q
-float2 aoToFull(float2 q)
-{
-	return floor((q + 0.5f) * scale) + 0.5f;
-}
-
-// Pass 1: raw occlusion at reduced resolution, noisy (4x4 interleaved rotation pattern)
-float ssao(float4 pos : SV_Position) : SV_Target
-{
-	float2 lc = floor(pos.xy);
-	float2 c = aoToFull(lc);
-	float z = viewDepth(c);
-	if (z == 0.f)
-		return 1.f;
-	float3 P = viewPos(c, z);
-
-	// Normal from the neighbours on the same surface (smallest depth step on each axis)
-	float zr = viewDepth(c + float2(1, 0)), zl = viewDepth(c - float2(1, 0));
-	float zd = viewDepth(c + float2(0, 1)), zu = viewDepth(c - float2(0, 1));
-	float3 dx = (zl == 0.f || (zr != 0.f && abs(zr - z) < abs(zl - z))) ? viewPos(c + float2(1, 0), zr) - P : P - viewPos(c - float2(1, 0), zl);
-	float3 dy = (zu == 0.f || (zd != 0.f && abs(zd - z) < abs(zu - z))) ? viewPos(c + float2(0, 1), zd) - P : P - viewPos(c - float2(0, 1), zu);
-	float3 n = normalize(cross(dx, dy));
-	if (dot(n, P) > 0.f)
-		n = -n;
-
-	float rPx = radius * focalPx / z;
-	if (rPx < 2.f)
-		return 1.f;
-	rPx = min(rPx, 0.15f / invViewport.y);
-
-	// Rotate the sample spiral with a 4x4 Bayer pattern: every 4x4 block holds all 16 rotations,
-	// so the 4x4 blur pass averages the noise out completely
-	static const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-	uint2 ic = uint2(lc) & 3u;
-	float rot = 6.2831853f * (bayer[ic.y * 4u + ic.x] + 0.5f) / 16.f;
-	float occlusion = 0.f;
-	[unroll]
-	for (int i = 0; i < SAMPLES; i++)
-	{
-		float t = (i + 0.5f) / SAMPLES;
-		float a = rot + i * 2.3999632f;
-		float2 q = floor(c + rPx * t * float2(cos(a), sin(a))) + 0.5f;
-		float zq = viewDepth(q);
-		if (zq == 0.f)
-			continue;
-		float3 v = viewPos(q, zq) - P;
-		float vv = dot(v, v);
-		float falloff = saturate(1.f - vv / (radius * radius));
-		occlusion += saturate(dot(v, n) * rsqrt(vv + 1e-6f) - bias) * falloff;
-	}
-	return saturate(1.f - intensity * occlusion / SAMPLES);
-}
-
-// Pass 2: full-res depth-aware blur and upsample (tent over 5x5 AO pixels, which averages out
-// the 4x4 rotation pattern), output multiplied onto the opaque layer
-float4 blur(float4 pos : SV_Position) : SV_Target
-{
-	float2 c = floor(pos.xy) + 0.5f;
-	float z = viewDepth(c);
-	if (z == 0.f)
-		return 1.f;
-	float2 b = floor(c / scale);
-	float sum = 0.f;
-	float weights = 0.f;
-	[unroll]
-	for (int y = -2; y <= 2; y++)
-		[unroll]
-		for (int x = -2; x <= 2; x++)
-		{
-			float2 q = b + float2(x, y);
-			float2 fq = aoToFull(q);
-			float zq = viewDepth(fq);
-			float2 tent = max(2.5f - abs(fq - c) / scale, 0.f);
-			float w = zq == 0.f ? 0.f : tent.x * tent.y * saturate(1.f - abs(zq - z) / (0.02f * z));
-			sum += aoTex.Load(int3(q, 0)) * w;
-			weights += w;
-		}
-	float ao = weights > 0.f ? sum / weights : 1.f;
-	return float4(ao, ao, ao, 1.f);
-}
-)";
-
 static const char OITTranslucentModvolShaderSource[] = R"(
 #include "oit_header.hlsl"
 
@@ -1094,13 +979,6 @@ const ComPtr<ID3D11VertexShader>& DX11OITShaders::getFinalVertexShader()
 		finalVertexShader = compileVS(OITFinalVertexShaderSource, "main", nullptr);
 
 	return finalVertexShader;
-}
-
-const ComPtr<ID3D11PixelShader>& DX11OITShaders::getSSAOShader(bool blurPass)
-{
-	if (!ssaoShaders[blurPass])
-		ssaoShaders[blurPass] = compilePS(OITSSAOShaderSource, blurPass ? "blur" : "ssao", nullptr);
-	return ssaoShaders[blurPass];
 }
 
 const ComPtr<ID3D11PixelShader>& DX11OITShaders::getTrModVolShader(int type)

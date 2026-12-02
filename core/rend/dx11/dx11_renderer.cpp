@@ -157,6 +157,7 @@ bool DX11Renderer::Init()
 	quad = std::make_unique<Quad>();
 	quad->init(device, deviceContext, shaders);
 	n2Helper.init(device, deviceContext);
+	ssao.init(device, deviceContext, DX11Context::Instance()->getCompiler());
 
 	updateFogTable = true;
 
@@ -178,6 +179,7 @@ void DX11Renderer::Term()
 	os_VideoRoutingTermDX();
 #endif
 	n2Helper.term();
+	ssao.term();
 	vtxConstants.reset();
 	pxlConstants.reset();
 	fbTex.reset();
@@ -272,7 +274,7 @@ void DX11Renderer::resize(int w, int h)
 	}
 
 	// Create depth stencil texture
-	createDepthTexAndView(depthTex, depthTexView, width, height);
+	createDepthTexAndView(depthTex, depthTexView, width, height, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
 
 	frameRendered = false;
 	frameRenderedOnce = false;
@@ -929,6 +931,8 @@ void DX11Renderer::drawStrips()
 		drawList<ListType_Punch_Through, false>(rendContext->global_param_pt, previous_pass.pt_count, pt_count);
 
 		drawModVols(previous_pass.mvo_count, mvo_count);
+		if (config::SSAO && render_pass == (int)rendContext->render_passes.size() - 1)
+			ssao.apply();
 
 		if (current_pass.autosort)
 		{
@@ -1084,7 +1088,7 @@ void DX11Renderer::prepareRttRenderTarget(u32 texAddress)
 			rendContext->fb_W_CTRL.fb_packmode, rendContext->fb_W_LINESTRIDE * 8, fbw, fbh, texAddress);
 
 	createTexAndRenderTarget(rttTexture, rttRenderTarget, fbw, fbh);
-	createDepthTexAndView(rttDepthTex, rttDepthTexView, fbw, fbh);
+	createDepthTexAndView(rttDepthTex, rttDepthTexView, fbw, fbh, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
 	deviceContext->ClearDepthStencilView(rttDepthTexView, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 0.f, 0);
 	deviceContext->OMSetRenderTargets(1, &rttRenderTarget.get(), rttDepthTexView);
 

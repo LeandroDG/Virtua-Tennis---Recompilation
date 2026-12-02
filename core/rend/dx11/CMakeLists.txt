@@ -10,6 +10,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         dx11_renderstate.cpp
         dx11_shaders.cpp
         dx11_shaders.h
+        dx11_ssao.cpp
+        dx11_ssao.h
         dx11_texture.cpp
         dx11_texture.h
         dx11context.cpp

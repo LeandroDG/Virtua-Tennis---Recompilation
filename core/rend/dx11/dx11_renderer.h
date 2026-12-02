@@ -28,6 +28,7 @@
 #include "dx11_shaders.h"
 #include "dx11_renderstate.h"
 #include "dx11_naomi2.h"
+#include "dx11_ssao.h"
 #ifndef LIBRETRO
 #include "dx11_driver.h"
 #endif
@@ -109,6 +110,7 @@ protected:
 	ComPtr<ID3D11DeviceContext> deviceContext;
 	ComPtr<ID3D11Texture2D> depthTex;
 	ComPtr<ID3D11DepthStencilView> depthTexView;
+	DX11SSAO ssao;
 	ComPtr<ID3D11InputLayout> mainInputLayout;
 	ComPtr<ID3D11InputLayout> modVolInputLayout;
 	ComPtr<ID3D11Buffer> pxlPolyConstants;

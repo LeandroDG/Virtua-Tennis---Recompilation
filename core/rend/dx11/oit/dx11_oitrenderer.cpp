@@ -92,10 +92,6 @@ struct DX11OITRenderer : public DX11Renderer
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		success = SUCCEEDED(device->CreateBuffer(&desc, nullptr, &vtxPolyConstants.get())) && success;
 
-		desc.ByteWidth = sizeof(SSAOConstants);
-		desc.ByteWidth = (((desc.ByteWidth - 1) >> 4) + 1) << 4;
-		success = SUCCEEDED(device->CreateBuffer(&desc, nullptr, &ssaoConstants.get())) && success;
-
 		return success;
 	}
 
@@ -129,10 +125,6 @@ struct DX11OITRenderer : public DX11Renderer
 			device->CreateShaderResourceView(depthStencilTex2, &viewDesc, &depthView.get());
 
 			createDepthTexAndView(depthTex, depthTexView, maxWidth, maxHeight, DXGI_FORMAT_R32G8X24_TYPELESS);
-
-			ssaoTex.reset();
-			ssaoRenderTarget.reset();
-			ssaoTextureView.reset();
 		}
 		else if (!depthTex)
 			createDepthTexAndView(depthTex, depthTexView, maxWidth, maxHeight, DXGI_FORMAT_R32G8X24_TYPELESS);
@@ -153,10 +145,6 @@ struct DX11OITRenderer : public DX11Renderer
 
 	void Term() override
 	{
-		ssaoConstants.reset();
-		ssaoTextureView.reset();
-		ssaoRenderTarget.reset();
-		ssaoTex.reset();
 		vtxPolyConstants.reset();
 		finalInputLayout.reset();
 		mainInputLayout.reset();
@@ -455,114 +443,6 @@ struct DX11OITRenderer : public DX11Renderer
 		deviceContext->IASetIndexBuffer(indexBuffer, DXGI_FORMAT_R32_UINT, 0);
 	}
 
-	struct SSAOConstants
-	{
-		float invViewport[2];
-		float projScale[2];
-		float radius;
-		float intensity;
-		float focalPx;
-		float bias;
-		float scale;
-	};
-
-	// Darken the opaque layer with screen-space ambient occlusion computed from the opaque depth
-	void applySSAO()
-	{
-		// Tuned empirically on Virtua Tennis match and close-up scenes (radius in game world units).
-		// The fov only skews the reconstructed normals slightly, so a fixed guess is used.
-		constexpr float tanHalfFov = 0.45f;
-		constexpr float radius = 30.f;
-		constexpr float intensity = 2.f;
-		constexpr float bias = 0.2f;
-
-		if (!ssaoTex)
-		{
-			D3D11_TEXTURE2D_DESC desc{};
-			desc.Width = maxWidth;
-			desc.Height = maxHeight;
-			desc.ArraySize = 1;
-			desc.SampleDesc.Count = 1;
-			desc.Usage = D3D11_USAGE_DEFAULT;
-			desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
-			desc.Format = DXGI_FORMAT_R8_UNORM;
-			desc.MipLevels = 1;
-			if (FAILED(device->CreateTexture2D(&desc, nullptr, &ssaoTex.get()))
-					|| FAILED(device->CreateRenderTargetView(ssaoTex, nullptr, &ssaoRenderTarget.get()))
-					|| FAILED(device->CreateShaderResourceView(ssaoTex, nullptr, &ssaoTextureView.get())))
-			{
-				WARN_LOG(RENDERER, "SSAO texture creation failed");
-				ssaoTex.reset();
-				return;
-			}
-		}
-
-		// Current viewport: the output size, or the framebuffer size for render-to-texture passes
-		D3D11_VIEWPORT vp;
-		UINT vpCount = 1;
-		deviceContext->RSGetViewports(&vpCount, &vp);
-		if (vpCount != 1 || vp.Width < 1.f || vp.Height < 1.f)
-			return;
-		const float vpWidth = vp.Width;
-		const float vpHeight = vp.Height;
-
-		SSAOConstants constants;
-		constants.invViewport[0] = 1.f / vpWidth;
-		constants.invViewport[1] = 1.f / vpHeight;
-		constants.projScale[0] = tanHalfFov * vpWidth / vpHeight;
-		constants.projScale[1] = tanHalfFov;
-		constants.radius = radius;
-		constants.intensity = intensity;
-		constants.focalPx = 0.5f * vpHeight / tanHalfFov;
-		constants.bias = bias;
-		// The occlusion pass runs at about 1080p whatever the output resolution: the sample radius
-		// grows with the resolution and at 4K+ the scattered depth reads get very expensive
-		const float scale = std::max(1.f, std::floor(vpHeight / 1080.f + 0.5f));
-		constants.scale = scale;
-		D3D11_MAPPED_SUBRESOURCE mappedSubres;
-		deviceContext->Map(ssaoConstants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedSubres);
-		memcpy(mappedSubres.pData, &constants, sizeof(constants));
-		deviceContext->Unmap(ssaoConstants, 0);
-
-		D3D11_RECT savedScissor;
-		UINT scissorCount = 1;
-		deviceContext->RSGetScissorRects(&scissorCount, &savedScissor);
-		D3D11_RECT rect { 0, 0, (LONG)vpWidth, (LONG)vpHeight };
-		deviceContext->RSSetScissorRects(1, &rect);
-
-		deviceContext->OMSetDepthStencilState(depthStencilStates.getState(false, false, 0, false), 0);
-		setCullMode(0);
-		deviceContext->PSSetShaderResources(0, 1, &depthView.get());
-		deviceContext->PSSetConstantBuffers(3, 1, &ssaoConstants.get());
-		deviceContext->IASetInputLayout(finalInputLayout);
-		deviceContext->VSSetShader(shaders.getFinalVertexShader(), nullptr, 0);
-		deviceContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-
-		// Pass 1: raw occlusion, reduced resolution
-		D3D11_VIEWPORT aoVp = vp;
-		aoVp.Width = std::ceil(vpWidth / scale);
-		aoVp.Height = std::ceil(vpHeight / scale);
-		deviceContext->RSSetViewports(1, &aoVp);
-		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &ssaoRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
-		deviceContext->OMSetBlendState(blendStates.getState(false), nullptr, 0xffffffff);
-		deviceContext->PSSetShader(shaders.getSSAOShader(false), nullptr, 0);
-		deviceContext->Draw(4, 0);
-		deviceContext->RSSetViewports(1, &vp);
-
-		// Pass 2: blur, opaque color *= ao
-		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &opaqueRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
-		deviceContext->OMSetBlendState(blendStates.getState(true, 0, 2), nullptr, 0xffffffff);
-		deviceContext->PSSetShaderResources(1, 1, &ssaoTextureView.get());
-		deviceContext->PSSetShader(shaders.getSSAOShader(true), nullptr, 0);
-		deviceContext->Draw(4, 0);
-
-		ID3D11ShaderResourceView * const nullViews[2] {};
-		deviceContext->PSSetShaderResources(0, 2, nullViews);
-		deviceContext->IASetInputLayout(mainInputLayout);
-		if (scissorCount == 1)
-			deviceContext->RSSetScissorRects(1, &savedScissor);
-	}
-
 	void renderABuffer(bool lastPass)
 	{
 		if (!lastPass)
@@ -696,7 +576,7 @@ struct DX11OITRenderer : public DX11Renderer
 			drawList<ListType_Punch_Through, false, DX11OITShaders::Color>(rendContext->global_param_pt, previous_pass.pt_count, pt_count);
 		    deviceContext->PSSetShaderResources(4, 1, &nullView);
 			if (config::SSAO && render_pass == render_pass_count - 1)
-				applySSAO();
+				ssao.apply(depthStencilTex2);
 
 			//
 			// PASS 3: Render TR to a-buffers
@@ -849,10 +729,6 @@ private:
 	ComPtr<ID3D11InputLayout> mainInputLayout; // FIXME
 	ComPtr<ID3D11InputLayout> finalInputLayout;
 	ComPtr<ID3D11Buffer> vtxPolyConstants;
-	ComPtr<ID3D11Buffer> ssaoConstants;
-	ComPtr<ID3D11Texture2D> ssaoTex;
-	ComPtr<ID3D11RenderTargetView> ssaoRenderTarget;
-	ComPtr<ID3D11ShaderResourceView> ssaoTextureView;
 	int64_t pixelBufferSize = 0;
 	u32 maxWidth = 0;
 	u32 maxHeight = 0;

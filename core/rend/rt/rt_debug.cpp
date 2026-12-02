@@ -16,6 +16,7 @@
 */
 #include "rt_debug.h"
 #include "hw/pvr/ta_ctx.h"
+#include "cfg/option.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/sh4/aot/aot_rt_capture.h"
@@ -130,7 +131,23 @@ void debugCapture(const rend_context& ctx)
 	};
 	writeList("opaque", ctx.global_param_op);
 	writeList("punchthrough", ctx.global_param_pt);
-	writeList("translucent", ctx.global_param_tr);
+	// translucent: with per-triangle sorting the triangles are listed in ctx.sortedTriangles
+	if (!ctx.sortedTriangles.empty() && !config::PerStripSorting)
+	{
+		fprintf(f, "g translucent\n");
+		for (const SortedTriangle& t : ctx.sortedTriangles)
+		{
+			if (t.count == 0 || t.polyIndex >= ctx.global_param_tr.size() || (size_t)t.first + t.count > ctx.idx.size())
+				continue;
+			const PolyParam& pp = ctx.global_param_tr[t.polyIndex];
+			fprintf(f, "# translucent %u isp %08x tsp %08x tcw %08x pcw %08x tex %d\n", t.polyIndex,
+					pp.isp.full, pp.tsp.full, pp.tcw.full, pp.pcw.full, pp.texture != nullptr);
+			for (u32 j = 0; j + 2 < t.count; j += 3)
+				fprintf(f, "f %u %u %u\n", ctx.idx[t.first + j] + 1, ctx.idx[t.first + j + 1] + 1, ctx.idx[t.first + j + 2] + 1);
+		}
+	}
+	else
+		writeList("translucent", ctx.global_param_tr);
 	fclose(f);
 	NOTICE_LOG(RENDERER, "RT dump: %s", path.c_str());
 }

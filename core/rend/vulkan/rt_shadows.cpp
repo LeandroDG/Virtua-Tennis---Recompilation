@@ -120,9 +120,11 @@ float netTransmission(vec3 origin, vec3 L, float tMax, float footprint, out bool
 		if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
 		{
 			hit = true;
-			if (pc.misc.y > 0.0)
+			int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+			if (netUV[prim * 3].x > 1e8)
+				transmitted = 0.0;	// the tape
+			else if (pc.misc.y > 0.0)
 			{
-				int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
 				vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
 				vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
 				float lod = log2(max(footprint * pc.misc.y, 1.0));
@@ -839,7 +841,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	};
 	indices.clear();
 	for (const PolyParam& pp : ctx.global_param_op)
-		if (!isOverlayProp(pp))
+		if (!isOverlayProp(pp) && !aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
 			addTriangles(pp);
 	// The court's layers: flat horizontal triangles below the camera, area per 0.1 unit of height.
 	// The dominant height and the layers within 1 unit of it are the court (lines lie ~2 cm under
@@ -942,6 +944,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				}
 			});
 	}
+	const u32 netMeshTris = (u32)(indices.size() / 3) - opaqueTris;
+	// the tape, ~5 cm wide: its shadow is too thin for the reduced resolution, so it goes with the
+	// net (full resolution), as a solid part
+	for (const PolyParam& pp : ctx.global_param_op)
+		if (aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
+			addTriangles(pp);
 	const u32 netTris = (u32)(indices.size() / 3) - opaqueTris;
 	if (opaqueTris == 0)
 		return;
@@ -956,15 +964,17 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	netUVs.clear();
 	for (size_t i = (size_t)opaqueTris * 3; i < indices.size(); i++)
 	{
-		netUVs.push_back(ctx.verts[indices[i]].u);
-		netUVs.push_back(ctx.verts[indices[i]].v);
+		// (the tape: solid, marked by an out of range coordinate)
+		const bool tape = i >= ((size_t)opaqueTris + netMeshTris) * 3;
+		netUVs.push_back(tape ? 1e9f : ctx.verts[indices[i]].u);
+		netUVs.push_back(tape ? 1e9f : ctx.verts[indices[i]].v);
 	}
 	// the net texture's density: texels per unit
 	float netTexelsPerUnit = 0.f;
 	if (netTexture != nullptr && netUVs.size() >= 6)
 	{
 		double uvArea = 0, worldArea = 0;
-		for (size_t t = 0; t + 2 < netUVs.size() / 2; t += 3)
+		for (size_t t = 0; t + 2 < (size_t)netMeshTris * 3; t += 3)
 		{
 			const glm::vec3 p0 = vertexAt(indices[opaqueTris * 3 + t]);
 			const glm::vec3 p1 = vertexAt(indices[opaqueTris * 3 + t + 1]);

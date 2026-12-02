@@ -50,3 +50,5 @@ RtCamera aot_rt_camera(const void *key = nullptr);
 void aot_rt_frame(bool rayTracing, const void *key);
 // The polygon (translucent list) is the court net, an alpha-textured shadow caster
 bool aot_rt_is_net(u32 tsp, u32 tcw);
+// The polygon (opaque list) is the net's tape: a thin caster traced with the net at full resolution
+bool aot_rt_is_net_tape(u32 tsp, u32 tcw);

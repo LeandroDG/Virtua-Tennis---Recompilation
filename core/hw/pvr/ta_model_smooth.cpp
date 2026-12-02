@@ -270,7 +270,8 @@ PnPatch stripPatch(const ModelSmoothCache::Strip& strip, u32 k)
 
 // Decals (shirt logos...) are translucent strips of the same model floating just above the
 // surface. They follow the curved surface under them, else the bulge swallows them.
-constexpr float DecalMaxDistance = 1.5f;	// model units (the logos float ~0.35 above the shirt)
+constexpr float DecalMaxDistance = 1.5f;
+constexpr float DefaultCreaseAngle = 75.f;	// model units (the logos float ~0.35 above the shirt)
 
 // Nearest opaque triangle under point q: plane distance and barycentrics (clamped to the triangle)
 bool findAttach(const ModelSmoothCache& cache, const V3& q, ModelSmoothCache::Attach& best, bool strict)
@@ -508,9 +509,9 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		cache->clusterCount = (u32)seed.size();
 		clusterNormals(raw, *cache);
 	}
-	struct Tri { u32 id[3]; const RawVertex *v[3]; bool valid; };
+	struct Tri { u32 id[3]; const RawVertex *v[3]; bool valid; V3 face; };
 	std::vector<std::vector<Tri>> tris(raw.size());
-	struct EdgeUse { const V3 *na, *nb; };	// normals at the lower and higher id
+	struct EdgeUse { const V3 *na, *nb; V3 face; };	// normals at the lower and higher id, face normal
 	std::unordered_map<u64, std::vector<EdgeUse>> edges;
 	auto edgeKey = [](u32 a, u32 b) { return a < b ? ((u64)a << 32 | b) : ((u64)b << 32 | a); };
 	for (size_t s = 0; s < raw.size(); s++)
@@ -522,12 +523,19 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 			triCorners(k, i0, i1, i2);
 			Tri t { { idOf(v[i0].p), idOf(v[i1].p), idOf(v[i2].p) }, { &v[i0], &v[i1], &v[i2] }, true };
 			t.valid = t.id[0] != t.id[1] && t.id[1] != t.id[2] && t.id[0] != t.id[2];
+			{
+				const V3 e1 = t.v[1]->p - t.v[0]->p, e2 = t.v[2]->p - t.v[0]->p;
+				V3 f { e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
+				const float len = std::sqrt(f.dot(f));
+				t.face = len > 0.f ? f * (1.f / len) : V3 { 0, 0, 0 };
+				t.valid = t.valid && len > 0.f;
+			}
 			if (t.valid)
 				for (int e = 0; e < 3; e++)
 				{
 					const int a = e, b = (e + 1) % 3;
 					const bool swap = t.id[a] > t.id[b];
-					edges[edgeKey(t.id[a], t.id[b])].push_back(swap ? EdgeUse { &t.v[b]->n, &t.v[a]->n } : EdgeUse { &t.v[a]->n, &t.v[b]->n });
+					edges[edgeKey(t.id[a], t.id[b])].push_back(swap ? EdgeUse { &t.v[b]->n, &t.v[a]->n, t.face } : EdgeUse { &t.v[a]->n, &t.v[b]->n, t.face });
 				}
 			tris[s].push_back(t);
 		}
@@ -536,14 +544,42 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 	// Open edges stay straight (they touch other body parts, drawn as separate models), except
 	// where one lies exactly on an open edge of another body part with the same normals: that seam
 	// is curved on both sides every frame (see modelSmoothBegin).
+	// VNBA_MODEL_SMOOTH_CREASE=<degrees>: faces meeting at a sharper angle keep their edge
+	static const float cosCrease = std::cos((getenv("VNBA_MODEL_SMOOTH_CREASE") ? (float)atof(getenv("VNBA_MODEL_SMOOTH_CREASE")) : DefaultCreaseAngle) * 3.14159265f / 180.f);
+	// a flat model (a card, a sign) stays flat: its normals may lean for shading
+	bool flat = true;
+	{
+		const Tri *ref = nullptr;
+		float size = 0.f;
+		for (const auto& st : tris)
+			for (const Tri& t : st)
+				if (t.valid)
+				{
+					if (ref == nullptr)
+						ref = &t;
+					const V3 d = t.v[0]->p - ref->v[0]->p;
+					size = std::max(size, std::sqrt(d.dot(d)));
+				}
+		for (const auto& st : tris)
+			for (const Tri& t : st)
+				if (t.valid && flat)
+					for (int i = 0; i < 3 && flat; i++)
+						flat = std::fabs((t.v[i]->p - ref->v[0]->p).dot(ref->face)) <= 1e-3f * std::max(size, 1e-3f);
+		flat = flat && ref != nullptr;
+	}
+	cache->flat = flat;
 	std::unordered_map<u64, bool> smooth;
 	std::unordered_map<u64, bool> open;
 	for (const auto& [key, uses] : edges)
 	{
-		open[key] = uses.size() == 1;
-		bool ok = uses.size() == 2;
+		open[key] = uses.size() == 1 && !flat;
+		bool ok = uses.size() == 2 && !flat;
 		for (const EdgeUse& u : uses)
 			ok = ok && u.na->dot(*uses[0].na) > 0.9995f && u.nb->dot(*uses[0].nb) > 0.9995f;
+		// and the faces meet at a shallow enough angle: low-poly boxes with smoothed normals (the
+		// towel on the bench) would otherwise swell like cushions
+		if (ok)
+			ok = uses[0].face.dot(uses[1].face) > cosCrease;
 		smooth[key] = ok;
 		if (ok)
 			cache->smoothEdges++;
@@ -782,6 +818,19 @@ void findSeams(const std::vector<ModelSmoothDraw>& draws)
 }
 }
 
+namespace
+{
+// open edges of a triangle that are curved seams this frame
+u32 seamBits(u32 draw, u32 strip, u32 tri, const ModelSmoothCache::Strip& s)
+{
+	u32 bits = 0;
+	for (u32 e = 0; e < 3; e++)
+		if ((s.triOpen[tri] & (1 << e)) && curvedSeams.count(edgeId(draw, strip, tri, e)))
+			bits |= 1 << e;
+	return bits;
+}
+}
+
 void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 {
 	for (auto& [key, list] : byCell)
@@ -817,6 +866,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 	std::vector<Vertex> grid;
 	std::vector<Vertex> out;
 	std::vector<float> seamGrid;
+	std::vector<float> seamDecal;
 	for (int i = first; i < end; i++)
 	{
 		PolyParam& pp = polys[i];
@@ -864,13 +914,54 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			continue;
 		const float *m = draws[found->draw].m;
 		const int n = model.level;
+		// a decal on a triangle whose seam is curved this frame follows that curve too
+		const float *decalGrid = nullptr;
+		if (s.decal && !curvedSeams.empty())
+		{
+			bool any = false;
+			for (const ModelSmoothCache::Attach& at : s.attach)
+				if (model.strips[at.strip].triOpen[at.tri] != 0 && seamBits(found->draw, at.strip, at.tri, model.strips[at.strip]) != 0)
+				{
+					any = true;
+					break;
+				}
+			if (any)
+			{
+				seamDecal.assign(s.grid.size(), 0.f);
+				size_t a = 0;
+				for (u32 k = 0; k + 2 < s.count; k++)
+				{
+					if (s.triGrid[k] < 0)
+						continue;
+					u32 i0, i1, i2;
+					triCorners(k, i0, i1, i2);
+					const V3 A = at(s.corners, i0), B = at(s.corners, i1), C = at(s.corners, i2);
+					float *o = &seamDecal[s.triGrid[k]];
+					for (int r = 0; r <= n; r++)
+						for (int c = 0; c <= n - r; c++, a++)
+						{
+							const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
+							const ModelSmoothCache::Attach& att = s.attach[a];
+							const ModelSmoothCache::Strip& base = model.strips[att.strip];
+							u32 bi[3];
+							triCorners(att.tri, bi[0], bi[1], bi[2]);
+							const V3 P[3] { at(base.corners, bi[0]), at(base.corners, bi[1]), at(base.corners, bi[2]) };
+							const V3 N[3] { at(base.normals, bi[0]), at(base.normals, bi[1]), at(base.normals, bi[2]) };
+							const u32 bits = base.triSmooth[att.tri] | (base.triOpen[att.tri] ? seamBits(found->draw, att.strip, att.tri, base) : 0);
+							const V3 q = A * u + B * v + C * w + PnPatch(P, N, bits).offset(att.u, att.v, att.w);
+							*o++ = q.x; *o++ = q.y; *o++ = q.z;
+						}
+				}
+				decalGrid = seamDecal.data();
+			}
+		}
 		const int gridSize = (n + 1) * (n + 2) / 2;
 		out.clear();
 		for (u32 k = 0; k + 2 < s.count; k++)
 		{
 			if (s.triGrid[k] < 0)
 				continue;
-			const float *g = &s.grid[s.triGrid[k]];
+			const float *g = decalGrid != nullptr ? decalGrid + s.triGrid[k] : &s.grid[s.triGrid[k]];
 			if (s.triOpen[k] != 0 && !curvedSeams.empty())
 			{
 				u32 curved = 0;

@@ -89,13 +89,15 @@ vec3 viewAt(vec2 pix, float w)
 // The court is drawn in layers a few cm apart (court lines lie under the court surface and still
 // show on top): points of those layers are moved onto the top layer along their view ray, so that
 // they reproject to the same pixel. Returns true for points on the ground.
+// Raised court lines rise less than GROUND_BAND above the top layer.
+const float GROUND_BAND = 0.08;
 bool snapGround(inout vec3 P)
 {
 	if (pc.ground.z == 0.0)
 		return false;
 	float h = dot(P, pc.up.xyz);
 	float d = h - pc.ground.x;
-	if (d <= -pc.ground.y || d >= 0.08 || h >= 0.0)
+	if (d <= -pc.ground.y || d >= GROUND_BAND || h >= 0.0)
 		return false;
 	P *= pc.ground.x / h;
 	return true;
@@ -294,6 +296,10 @@ void main()
 		float occlusion = 0.0;
 		float contact = 0.0;
 		vec3 bounce = vec3(0.0);
+		// Hits on the court itself (its layers, raised lines) don't occlude the ground: only what
+		// rises above GROUND_BAND does. (A larger margin left a light ring around the feet: the
+		// grazing contact rays below reach that height only ~0.85 units away from a shoe.)
+		const float minHitHeight = GROUND_BAND + 0.02;
 		// from just above the ground, like the shadow rays (under a shoe sole the gap is small)
 		vec3 aoOrigin = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
 		for (int i = 0; i < RAYS; i++)
@@ -304,7 +310,7 @@ void main()
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
 			if (t < 0.0)
 				continue;
-			if (horizontal == 0.0 || dot(aoOrigin + dir * t - P, n) > 0.3)
+			if (horizontal == 0.0 || dot(aoOrigin + dir * t - P, n) > minHitHeight)
 				occlusion += max(1.0 - t / aoRadius, 0.0);
 			vec3 hitColor;
 			if (pc.fx.w > 0.0 && colorAt(aoOrigin + dir * t, hitColor))
@@ -324,8 +330,7 @@ void main()
 				float a = rot + float(i) * (6.2831853 / float(CONTACT_RAYS));
 				vec3 dir = normalize(t1 * cos(a) + t2 * sin(a) + n * 0.36);
 				float t = traceClosest(aoOrigin, dir, contactRadius);
-				// (not what barely rises from the ground: raised court lines)
-				if (t > 0.0 && dot(aoOrigin + dir * t - P, n) > 0.3)
+				if (t > 0.0 && dot(aoOrigin + dir * t - P, n) > minHitHeight)
 					contact += 1.0 - t / contactRadius;
 			}
 			mul *= 1.0 - min(pc.fx.z * 1.8, 0.9) * horizontal * min(contact / float(CONTACT_RAYS) * 2.0, 1.0);
@@ -379,9 +384,7 @@ void main()
 			const bool qOnGround = snapGround(Pq);
 			float box = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
 			// both on the ground plane: same surface
-			// The ground only takes ground samples: next to a shoe, the shoe's samples (at about the
-			// same depth, less shadowed as an upright surface) would leave a light halo around the feet
-			float k = onGround ? (qOnGround ? box : 0.0) : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
+			float k = onGround && qOnGround ? box : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
 #if BLUR_PASS == 1
 			vec3 v = texelFetch(mulTex, ivec2(q), 0).rgb;
 #else

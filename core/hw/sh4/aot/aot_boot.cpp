@@ -138,13 +138,26 @@ bool aot_ws_active;
 static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 extern void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 
+#ifdef VNBA_PRODUCT
+// The saved choice of the Widescreen 16:9 checkbox, which selects the native mode: the per-game
+// entry when the game has its own config, the global one otherwise. config::Widescreen itself
+// can't be used, the native mode overrides it to false while the game runs.
+bool aot_ws_requested()
+{
+	const bool global = config::loadBool("config", "rend.WideScreen", true);
+	if (config::Settings::instance().hasPerGameConfig())
+		return config::loadBool(settings.content.gameId, "config.rend.WideScreen", global);
+	return global;
+}
+#endif
+
+// Read each time a game starts (applyGamePatches)
 static bool wsEnabled()
 {
 	if (const char *e = getenv("VNBA_WS_MODE"))
 		return strcmp(e, "stretch") == 0;
 #ifdef VNBA_PRODUCT
-	static bool requested = config::Widescreen;	// the checkbox selects the native mode
-	return requested;
+	return aot_ws_requested();
 #else
 	return false;
 #endif
@@ -189,6 +202,15 @@ void aot_run_hook(u32 pc, Sh4Context *ctx)
 {
 }
 
+// Also called after a settings reload (Delete Game Config), which drops the overrides
+void aot_ws_apply_overrides()
+{
+	if (!aot_ws_active)
+		return;
+	config::Widescreen.override(false);	// the game now renders the wide view itself
+	config::ScreenStretching.override(133);	// 4:3 frame -> 16:9 display
+}
+
 static void applyGamePatches()
 {
 	extern float vnba_sprite_squeeze, vnba_sprite_keep_z;
@@ -201,8 +223,7 @@ static void applyGamePatches()
 			vnba_poly_hook = nullptr;
 		return;
 	}
-	config::Widescreen.override(false);	// the game now renders the wide view itself
-	config::ScreenStretching.override(133);	// 4:3 frame -> 16:9 display
+	aot_ws_apply_overrides();
 	vnba_sprite_squeeze = getenv("VNBA_HUD_STRETCH") ? 1.f : 0.75f;
 	vnba_sprite_fill_edges = getenv("VNBA_2D_NOFILL") == nullptr;
 	vnba_sprite_keep_z = 0.f;

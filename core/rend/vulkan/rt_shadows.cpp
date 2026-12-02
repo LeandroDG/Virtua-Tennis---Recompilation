@@ -245,7 +245,10 @@ void main()
 		vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
 		vec3 t2 = cross(L, t1);
 		const int RAYS = 4;
-		const float coneRadius = 0.012;
+		// Players and objects: a wider cone (softer shadow), and close hits are skipped: their
+		// low-poly faces near the light's grazing angle would show their facets
+		const float coneRadius = mix(0.05, 0.012, horizontal);
+		const float tMin = mix(0.8, 0.02, horizontal);
 		// On non-horizontal surfaces only close occluders count (an arm or a racket on the body,
 		// ~1.5 m): backdrops (e.g. the photos behind the player cards) would show far shadows
 		float tMax = mix(15.0, pc.misc.w, horizontal);
@@ -260,13 +263,15 @@ void main()
 			vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
 			// opaque casters (the net, not opaque, is left out)
 			rayQueryEXT rq;
-			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, shadowOrigin, 0.02, dir, tMax);
+			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, shadowOrigin, tMin, dir, tMax);
 			while (rayQueryProceedEXT(rq))
 				;
 			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
 				blocked += 1.0;
 		}
-		mul *= 1.0 - (1.0 - shadowed) * receiver * blocked / float(RAYS);
+		// (fading out towards the game's own terminator, where the faces' normals vary the most)
+		float fade = mix(smoothstep(0.05, 0.35, ndl), 1.0, horizontal);
+		mul *= 1.0 - (1.0 - shadowed) * receiver * fade * blocked / float(RAYS);
 
 		// The net: traced again by pass 2 at full resolution where this ray crossed it (its mesh is
 		// finer than these pixels). Alpha: the shadow's strength there, 0 elsewhere.

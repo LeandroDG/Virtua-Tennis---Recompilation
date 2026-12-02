@@ -191,10 +191,12 @@ void updateCamera(const Sh4Context *ctx)
 	live.fy = fy;
 	live.cx = cx;
 	live.cy = cy;
-	// the library's light vector is (x, y up, z forward): convert to (x, y down, w forward)
+	// the library's light vector is in its view space (x right, y up, z towards the viewer):
+	// rotated 180 deg about x into (x right, y down, w forward). (Measured: with this, the light
+	// stays fixed in the world while the camera moves, 0.0 deg drift over the VT2 attract shots.)
 	live.light[0] = guestFloat(gameAddr->lightDir);
 	live.light[1] = -guestFloat(gameAddr->lightDir + 4);
-	live.light[2] = guestFloat(gameAddr->lightDir + 8);
+	live.light[2] = -guestFloat(gameAddr->lightDir + 8);
 	live.ambient = guestFloat(gameAddr->lightDir - 8);
 	for (int k = 0; k < 3; k++)
 		live.lightColor[k] = guestFloat(gameAddr->lightDir + 0x30 + k * 4);

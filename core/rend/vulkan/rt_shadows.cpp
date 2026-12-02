@@ -259,7 +259,8 @@ void main()
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
 			if (t < 0.0)
 				continue;
-			occlusion += max(1.0 - t / aoRadius, 0.0);
+			if (horizontal == 0.0 || dot(aoOrigin + dir * t - P, n) > 0.3)
+				occlusion += max(1.0 - t / aoRadius, 0.0);
 			vec3 hitColor;
 			if (pc.fx.w > 0.0 && colorAt(aoOrigin + dir * t, hitColor))
 				bounce += hitColor;
@@ -278,7 +279,8 @@ void main()
 				float a = rot + float(i) * (6.2831853 / float(CONTACT_RAYS));
 				vec3 dir = normalize(t1 * cos(a) + t2 * sin(a) + n * 0.36);
 				float t = traceClosest(aoOrigin, dir, contactRadius);
-				if (t > 0.0)
+				// (not what barely rises from the ground: raised court lines)
+				if (t > 0.0 && dot(aoOrigin + dir * t - P, n) > 0.3)
 					contact += 1.0 - t / contactRadius;
 			}
 			mul *= 1.0 - min(pc.fx.z * 1.8, 0.9) * horizontal * min(contact / float(CONTACT_RAYS) * 2.0, 1.0);

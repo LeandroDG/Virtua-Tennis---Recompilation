@@ -54,9 +54,21 @@ layout (set = 0, binding = 6) uniform sampler2D netTex;
 // beams' inner and outer half-angles, samples per beam crossed; density 0: off), volAim.w = beam
 // count, beamPos = apex (w: intensity), beamDir = axis.
 // bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength;
-// z = count of glowing things (emitPos: position, w = reach; emitCol: colour times intensity)
+// z = count of glowing triangles (area lights): emitTri[3 i .. 3 i + 2] = corners, w of the first =
+// its colour index in emitCol (rgb: colour times intensity, w: reach), w of the second = its area
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; vec4 volInfo; vec4 volAim; vec4 bodyInfo;
-	vec4 beamPos[12]; vec4 beamDir[12]; vec4 emitPos[48]; vec4 emitCol[48]; };
+	vec4 beamPos[12]; vec4 beamDir[12]; vec4 emitCol[4]; vec4 emitTri[768]; };
+
+uint hashU(uint x)
+{
+	x ^= x >> 16; x *= 0x7feb352dU; x ^= x >> 15; x *= 0x846ca68bU; x ^= x >> 16;
+	return x;
+}
+float rand01(inout uint seed)
+{
+	seed = hashU(seed);
+	return float(seed >> 8) * (1.0 / 16777216.0);
+}
 
 layout (push_constant) uniform pushBlock
 {
@@ -461,34 +473,72 @@ void main()
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
 	}
 
-	// Light from the glowing things (neon bars, lamps): each a small light, its reach limited,
-	// seen from here (a ray query that stops short of it: it is a caster too). Times this pixel's
-	// colour, like the bounce light (needs the colour: pc.fx.w).
-	const int emitters = int(bodyInfo.z);
-	if (emitters > 0 && pc.fx.w > 0.0)
+	// Light from the glowing things (neon bars, lamps): area lights, their whole surface glows.
+	// Each pixel picks 4 points on them (weighted reservoir sampling over the triangles by their
+	// unshadowed light here, then a random point on the picked triangle) and traces the points'
+	// visibility: continuous light and soft shadows, the noise averaged by the upsample. Times
+	// this pixel's colour, like the bounce light (needs the colour: pc.fx.w).
+	const int emitTris = int(bodyInfo.z);
+	if (emitTris > 0 && pc.fx.w > 0.0)
 	{
 		vec3 eo = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
-		vec3 glow = vec3(0.0);
-		for (int k = 0; k < emitters; k++)
+		uint seed = hashU(uint(lc.x) * 1973u + uint(lc.y) * 9277u + 26699u);
+		const int SAMPLES = 4;
+		int pick[SAMPLES] = int[SAMPLES](-1, -1, -1, -1);
+		float pickW[SAMPLES] = float[SAMPLES](0.0, 0.0, 0.0, 0.0);
+		float total = 0.0;
+		for (int i = 0; i < emitTris; i++)
 		{
-			vec3 toE = emitPos[k].xyz - eo;
-			float d = length(toE);
-			float reach = emitPos[k].w;
-			if (d >= reach || d < 0.5)
+			vec3 a = emitTri[3 * i].xyz, b = emitTri[3 * i + 1].xyz, cc = emitTri[3 * i + 2].xyz;
+			vec3 toE = (a + b + cc) / 3.0 - eo;
+			float d2 = dot(toE, toE);
+			vec4 col = emitCol[int(emitTri[3 * i].w)];
+			if (d2 >= col.w * col.w)
 				continue;
-			vec3 Le = toE / d;
-			float ndl = dot(n, Le);
+			float ndl = dot(n, toE) * inversesqrt(d2);
 			if (ndl <= 0.0)
 				continue;
-			float fall = (1.0 - d / reach);
-			fall *= fall / (1.0 + d * d / 400.0);
+			float fall = 1.0 - sqrt(d2) / col.w;
+			float wi = emitTri[3 * i + 1].w * ndl * fall * fall / (d2 + 400.0) * dot(col.rgb, vec3(0.3, 0.6, 0.1));
+			if (wi <= 0.0)
+				continue;
+			total += wi;
+			for (int r = 0; r < SAMPLES; r++)
+				if (rand01(seed) * total < wi)
+				{
+					pick[r] = i;
+					pickW[r] = wi;
+				}
+		}
+		vec3 glow = vec3(0.0);
+		for (int r = 0; r < SAMPLES; r++)
+		{
+			int i = pick[r];
+			if (i < 0)
+				continue;
+			// a random point on the triangle
+			float u = rand01(seed), v = rand01(seed);
+			if (u + v > 1.0) { u = 1.0 - u; v = 1.0 - v; }
+			vec3 a = emitTri[3 * i].xyz;
+			vec3 X = a + (emitTri[3 * i + 1].xyz - a) * u + (emitTri[3 * i + 2].xyz - a) * v;
+			vec3 toE = X - eo;
+			float d2 = dot(toE, toE);
+			float d = sqrt(d2);
+			vec3 Le = toE / d;
+			float ndl = dot(n, Le);
+			vec4 col = emitCol[int(emitTri[3 * i].w)];
+			if (ndl <= 0.0 || d >= col.w)
+				continue;
 			rayQueryEXT rq;
-			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, eo, 0.05, Le, max(d - 3.0, 0.1));
+			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, eo, 0.05, Le, max(d - 1.0, 0.1));
 			while (rayQueryProceedEXT(rq))
 				;
 			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
 				continue;
-			glow += emitCol[k].rgb * (ndl * fall);
+			float fall = 1.0 - d / col.w;
+			vec3 f = col.rgb * (emitTri[3 * i + 1].w * ndl * fall * fall / (d2 + 400.0));
+			// estimator: f / (picked weight / total), averaged over the samples
+			glow += f * (total / pickW[r]) / float(SAMPLES);
 		}
 		add += texelFetch(colorTex, ivec2(c), 0).rgb * glow;
 	}
@@ -1128,28 +1178,26 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const u32 netTris = (u32)(indices.size() / 3) - opaqueTris;
 	if (opaqueTris == 0)
 		return;
-	// Glowing things (aot_rt_emitter): their triangles grouped into up to 48 small lights (by
-	// proximity: a neon bar becomes a row of lights ~1 m apart, the whole bar glows)
-	struct Emitter { glm::vec3 sum; float weight; float color[3]; float reach; };
-	std::vector<Emitter> emitters;
+	// Glowing things (aot_rt_emitter): their triangles, area lights (up to 256), and their colours
+	struct EmitTri { glm::vec3 a, b, c; u32 color; };
+	std::vector<EmitTri> emitTris;
+	std::vector<std::array<float, 4>> emitColors;
 	if (cam.floodlights > 0)
 	{
 		static const float emitIntensity = getenv("VNBA_RT_EMIT") ? (float)atof(getenv("VNBA_RT_EMIT")) : 3.f;
-		auto addEmitter = [&](u32 a, u32 b, u32 c, const float color[3], float reach) {
-			if (!validVertex[a] || !validVertex[b] || !validVertex[c])
+		auto colorIndex = [&](const float color[3], float reach) {
+			for (u32 i = 0; i < emitColors.size(); i++)
+				if (emitColors[i][0] == color[0] * emitIntensity && emitColors[i][1] == color[1] * emitIntensity && emitColors[i][3] == reach)
+					return i;
+			if (emitColors.size() == 4)
+				return 3u;
+			emitColors.push_back({ color[0] * emitIntensity, color[1] * emitIntensity, color[2] * emitIntensity, reach });
+			return (u32)emitColors.size() - 1;
+		};
+		auto addTri = [&](u32 a, u32 b, u32 c, const float color[3], float reach) {
+			if (emitTris.size() >= 256 || !validVertex[a] || !validVertex[b] || !validVertex[c])
 				return;
-			const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
-			const float area = glm::length(glm::cross(p1 - p0, p2 - p0)) * 0.5f + 0.01f;
-			const glm::vec3 centroid = (p0 + p1 + p2) / 3.f;
-			for (Emitter& e : emitters)
-				if (e.color[0] == color[0] && e.color[1] == color[1] && glm::length(e.sum / e.weight - centroid) < 10.f)
-				{
-					e.sum += centroid * area;
-					e.weight += area;
-					return;
-				}
-			if (emitters.size() < 48)
-				emitters.push_back({ centroid * area, area, { color[0] * emitIntensity, color[1] * emitIntensity, color[2] * emitIntensity }, reach });
+			emitTris.push_back({ vertexAt(a), vertexAt(b), vertexAt(c), colorIndex(color, reach) });
 		};
 		float color[3], reach;
 		for (const PolyParam& pp : ctx.global_param_op)
@@ -1161,7 +1209,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 					const u32 v = ctx.idx[pp.first + j];
 					if (v >= vertCount) { stripPos = 0; continue; }
 					if (stripPos >= 2)
-						addEmitter(prev[0], prev[1], v, color, reach);
+						addTri(prev[0], prev[1], v, color, reach);
 					prev[0] = prev[1];
 					prev[1] = v;
 					stripPos++;
@@ -1171,7 +1219,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		{
 			const PolyParam& pp = ctx.global_param_tr[r.poly];
 			if (aot_rt_emitter(pp.tsp.full, pp.tcw.full, false, color, reach))
-				forEachTriangle(ctx, r, [&](u32 a, u32 b, u32 c) { addEmitter(a, b, c, color, reach); });
+				forEachTriangle(ctx, r, [&](u32 a, u32 b, u32 c) { addTri(a, b, c, color, reach); });
 		}
 	}
 	// the net's texture coordinates per triangle corner, and its texture
@@ -1214,7 +1262,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// Floodlights: placed in the court's frame, found from the net (its middle on the ground, its
 	// direction across the court; the towers are symmetric, so the signs don't matter). Without the
 	// net or the ground in view (close-ups), the game's light is used.
-	std::array<float, 512> lightData {};
+	std::vector<float> lightData(128 + 16 + 768 * 4);
 	// shadows on players and objects: soft and subtle (VNBA_RT_BODY_CONE, VNBA_RT_BODY_STRENGTH)
 	static const float bodyCone = getenv("VNBA_RT_BODY_CONE") ? (float)atof(getenv("VNBA_RT_BODY_CONE")) : 0.25f;
 	static const float bodyStrength = getenv("VNBA_RT_BODY_STRENGTH") ? (float)atof(getenv("VNBA_RT_BODY_STRENGTH")) : 0.6f;
@@ -1291,14 +1339,17 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		}
 		lightData[27] = (float)beamCount;
 		beamsOn = density > 0.f;
-		lightData[30] = (float)emitters.size();
-		for (size_t i = 0; i < emitters.size(); i++)
+		lightData[30] = (float)emitTris.size();
+		for (size_t i = 0; i < emitColors.size(); i++)
+			for (int k = 0; k < 4; k++)
+				lightData[128 + i * 4 + k] = emitColors[i][k];
+		for (size_t i = 0; i < emitTris.size(); i++)
 		{
-			const glm::vec3 p = emitters[i].sum / emitters[i].weight;
-			float *ep = &lightData[128 + i * 4];
-			float *ec = &lightData[128 + 192 + i * 4];
-			ep[0] = p.x; ep[1] = p.y; ep[2] = p.z; ep[3] = emitters[i].reach;
-			ec[0] = emitters[i].color[0]; ec[1] = emitters[i].color[1]; ec[2] = emitters[i].color[2]; ec[3] = 0.f;
+			const EmitTri& t = emitTris[i];
+			float *q = &lightData[144 + i * 12];
+			q[0] = t.a.x; q[1] = t.a.y; q[2] = t.a.z; q[3] = (float)t.color;
+			q[4] = t.b.x; q[5] = t.b.y; q[6] = t.b.z; q[7] = glm::length(glm::cross(t.b - t.a, t.c - t.a)) * 0.5f;
+			q[8] = t.c.x; q[9] = t.c.y; q[10] = t.c.z; q[11] = 0.f;
 		}
 		if (getenv("VNBA_RT_LOGFLOOD") != nullptr && FrameCount % 100 == 0)
 			WARN_LOG(RENDERER, "RT flood: frame %u centre %.1f %.1f %.1f across %.3f %.3f %.3f up %.3f %.3f %.3f light0 %.1f %.1f %.1f",
@@ -1317,8 +1368,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		res->indices->upload((u32)(indices.size() * sizeof(u32)), indices.data());
 		res->netUVs = std::make_unique<BufferData>(netUVs.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
 		res->netUVs->upload((u32)(netUVs.size() * sizeof(float)), netUVs.data());
-		res->lights = std::make_unique<BufferData>(sizeof(lightData), vk::BufferUsageFlagBits::eStorageBuffer);
-		res->lights->upload((u32)sizeof(lightData), lightData.data());
+		res->lights = std::make_unique<BufferData>(lightData.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
+		res->lights->upload((u32)(lightData.size() * sizeof(float)), lightData.data());
 
 		// Bottom level: the frame's triangles. Geometry 1 (the net) isn't opaque: ray queries see
 		// its hits as candidates.

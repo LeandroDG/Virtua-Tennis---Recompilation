@@ -175,7 +175,7 @@ void main()
 	vec2 c = lowToFull(lc);
 	float w = wAt(c);
 	MulColor = vec4(1.0);
-	AddColor = vec4(0.0, 0.0, 0.0, 1.0);
+	AddColor = vec4(0.0);
 	if (w == 0.0 || w > 3000.0)
 		return;
 	vec3 P = viewAt(c, w);
@@ -193,6 +193,9 @@ void main()
 	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	uvec2 ic = uvec2(lc) & 3u;
 	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0;
+	// AO and contact rays: a random rotation per pixel. With the 16 phases of the pattern above, thin
+	// legs were only hit along a few fixed directions: radial streaks on the ground around them
+	float rotAO = 6.2831853 * fract(sin(dot(lc, vec2(12.9898, 78.233))) * 43758.5453);
 	// horizontal surfaces: court, ground, seats (none until the up direction is known, e.g. right
 	// after a scene change)
 	float horizontal = 0.0;
@@ -305,7 +308,7 @@ void main()
 		for (int i = 0; i < RAYS; i++)
 		{
 			float r = sqrt((float(i) + 0.5) / float(RAYS));
-			float a = rot + float(i) * 2.3999632;
+			float a = rotAO + float(i) * 2.3999632;
 			vec3 dir = normalize((t1 * cos(a) + t2 * sin(a)) * r + n * sqrt(1.0 - r * r));
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
 			if (t < 0.0)
@@ -327,7 +330,7 @@ void main()
 			const int CONTACT_RAYS = 16;	// (fewer show as spokes around thin legs)
 			for (int i = 0; i < CONTACT_RAYS; i++)
 			{
-				float a = rot + float(i) * (6.2831853 / float(CONTACT_RAYS));
+				float a = rotAO + float(i) * (6.2831853 / float(CONTACT_RAYS));
 				vec3 dir = normalize(t1 * cos(a) + t2 * sin(a) + n * 0.36);
 				float t = traceClosest(aoOrigin, dir, contactRadius);
 				if (t > 0.0 && dot(aoOrigin + dir * t - P, n) > minHitHeight)
@@ -350,7 +353,8 @@ void main()
 			netStrength = max(netStrength, 0.004);
 	}
 	MulColor = vec4(mul, netStrength);
-	AddColor = vec4(add, 1.0);
+	// alpha: whether this is a horizontal receiver, for pass 2
+	AddColor = vec4(add, horizontal);
 }
 #else
 // Pass 2: full-res depth-aware upsample over 5x5 low-res pixels, weights (0.5, 1, 1, 1, 0.5) per
@@ -366,6 +370,26 @@ void main()
 	vec3 P = viewAt(c, w);
 	const bool onGround = snapGround(P);
 	w = P.z;
+	// Whether this pixel is a horizontal receiver (the ground), like pass 1 decides it: the most
+	// horizontal of the normals from its four pairs of neighbours
+	float horizontal = onGround ? 1.0 : 0.0;
+	if (!onGround && pc.up.w > 0.0)
+	{
+		vec3 Pc = viewAt(c, wAt(c));
+		float wr = wAt(c + vec2(1, 0)), wl = wAt(c - vec2(1, 0));
+		float wd = wAt(c + vec2(0, 1)), wu = wAt(c - vec2(0, 1));
+		vec3 xs[2] = vec3[2](viewAt(c + vec2(1, 0), wr) - Pc, Pc - viewAt(c - vec2(1, 0), wl));
+		vec3 ys[2] = vec3[2](viewAt(c + vec2(0, 1), wd) - Pc, Pc - viewAt(c - vec2(0, 1), wu));
+		float bestUp = -1.0;
+		for (int i = 0; i < 2; i++)
+			for (int j = 0; j < 2; j++)
+				if ((i == 0 ? wr : wl) != 0.0 && (j == 0 ? wd : wu) != 0.0)
+				{
+					vec3 m = normalize(cross(xs[i], ys[j]));
+					bestUp = max(bestUp, abs(dot(m, pc.up.xyz)));
+				}
+		horizontal = smoothstep(pc.fx.x, pc.fx.y, bestUp);
+	}
 	vec2 b = floor(c / pc.misc.x);
 	vec3 sum = vec3(0.0);
 	float weights = 0.0;
@@ -385,6 +409,12 @@ void main()
 			float box = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
 			// both on the ground plane: same surface
 			float k = onGround && qOnGround ? box : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
+			// Only samples that pass 1 classed the same way (horizontal or not, AddColor's alpha): at
+			// the foot of a shoe, a chair leg or a post, the ground's samples next to the object get
+			// partly its normal and almost no shadow, a light rim around everything standing on the
+			// grass. (The ground plane, when found, classes them by height instead.)
+			if (!(onGround && qOnGround))
+				k *= clamp(1.0 - 2.0 * abs(texelFetch(addTex, ivec2(q), 0).a - horizontal), 0.0, 1.0);
 #if BLUR_PASS == 1
 			vec3 v = texelFetch(mulTex, ivec2(q), 0).rgb;
 #else

@@ -69,6 +69,7 @@ struct RawVertex
 struct RawStrip
 {
 	std::vector<RawVertex> v;
+	bool translucent = false;
 };
 
 // Walks the model's meshes and strips. Returns false if the data doesn't look like a model.
@@ -98,6 +99,7 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 				return false;
 			s += 8;
 			RawStrip strip;
+			strip.translucent = ((pcw >> 24) & 7) == ListType_Translucent;
 			for (u32 i = 0; i < count; i++)
 			{
 				u32 rec = s;
@@ -189,35 +191,55 @@ u64 modelSmoothHash(u32 addr)
 
 namespace
 {
-// PN triangle grid of one triangle (corners in drawing orientation). smooth: bit e set if the edge
-// from corner e to corner e + 1 is curved
+// PN triangle (cubic Bezier patch) of one triangle, corners in drawing orientation.
+// smooth: bit e set if the edge from corner e to corner e + 1 is curved
+struct PnPatch
+{
+	V3 P[3], b210, b120, b021, b012, b102, b201, b111;
+
+	PnPatch(const V3 p[3], const V3 N[3], u32 smooth)
+	{
+		P[0] = p[0]; P[1] = p[1]; P[2] = p[2];
+		auto ctrl = [&](int i, int j, bool curved) {
+			const V3 lin = (P[i] * 2.f + P[j]) * (1.f / 3.f);
+			const V3 e = P[j] - P[i];
+			const float len = std::sqrt(e.dot(e));
+			// (the steepness test only depends on the edge and its end normals, so both triangles
+			// of a curved edge agree on it)
+			if (!curved || len <= 0.f || std::fabs(e.dot(N[i])) > 0.75f * len)
+				return lin;
+			return lin - N[i] * (e.dot(N[i]) / 3.f);
+		};
+		b210 = ctrl(0, 1, smooth & 1); b120 = ctrl(1, 0, smooth & 1);
+		b021 = ctrl(1, 2, smooth & 2); b012 = ctrl(2, 1, smooth & 2);
+		b102 = ctrl(2, 0, smooth & 4); b201 = ctrl(0, 2, smooth & 4);
+		const V3 E = (b210 + b120 + b021 + b012 + b102 + b201) * (1.f / 6.f);
+		const V3 Vc = (P[0] + P[1] + P[2]) * (1.f / 3.f);
+		b111 = E + (E - Vc) * 0.5f;
+	}
+	// u, v, w: weights of P0, P1, P2
+	V3 eval(float u, float v, float w) const
+	{
+		return P[0] * (u * u * u) + P[1] * (v * v * v) + P[2] * (w * w * w)
+				+ b210 * (3 * u * u * v) + b120 * (3 * u * v * v)
+				+ b201 * (3 * u * u * w) + b021 * (3 * v * v * w)
+				+ b102 * (3 * u * w * w) + b012 * (3 * v * w * w)
+				+ b111 * (6 * u * v * w);
+	}
+	// how far the curved surface is from the flat triangle there
+	V3 offset(float u, float v, float w) const {
+		return eval(u, v, w) - (P[0] * u + P[1] * v + P[2] * w);
+	}
+};
+
 void evalTriangle(const V3 P[3], const V3 N[3], u32 smooth, int n, float *out)
 {
-	auto ctrl = [&](int i, int j, bool curved) {
-		const V3 lin = (P[i] * 2.f + P[j]) * (1.f / 3.f);
-		const V3 e = P[j] - P[i];
-		const float len = std::sqrt(e.dot(e));
-		// (the steepness test only depends on the edge and its end normals, so both triangles of
-		// a curved edge agree on it)
-		if (!curved || len <= 0.f || std::fabs(e.dot(N[i])) > 0.75f * len)
-			return lin;
-		return lin - N[i] * (e.dot(N[i]) / 3.f);
-	};
-	const V3 b210 = ctrl(0, 1, smooth & 1), b120 = ctrl(1, 0, smooth & 1);
-	const V3 b021 = ctrl(1, 2, smooth & 2), b012 = ctrl(2, 1, smooth & 2);
-	const V3 b102 = ctrl(2, 0, smooth & 4), b201 = ctrl(0, 2, smooth & 4);
-	const V3 E = (b210 + b120 + b021 + b012 + b102 + b201) * (1.f / 6.f);
-	const V3 Vc = (P[0] + P[1] + P[2]) * (1.f / 3.f);
-	const V3 b111 = E + (E - Vc) * 0.5f;
+	const PnPatch patch(P, N, smooth);
 	for (int r = 0; r <= n; r++)
 		for (int c = 0; c <= n - r; c++)
 		{
-			const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;	// weights of P0, P1, P2
-			const V3 p = P[0] * (u * u * u) + P[1] * (v * v * v) + P[2] * (w * w * w)
-					+ b210 * (3 * u * u * v) + b120 * (3 * u * v * v)
-					+ b201 * (3 * u * u * w) + b021 * (3 * v * v * w)
-					+ b102 * (3 * u * w * w) + b012 * (3 * v * w * w)
-					+ b111 * (6 * u * v * w);
+			const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
+			const V3 p = patch.eval(u, v, w);
 			*out++ = p.x;
 			*out++ = p.y;
 			*out++ = p.z;
@@ -234,6 +256,157 @@ inline void triCorners(u32 k, u32& i0, u32& i1, u32& i2)
 
 V3 at(const std::vector<float>& v, u32 i) {
 	return { v[i * 3], v[i * 3 + 1], v[i * 3 + 2] };
+}
+
+PnPatch stripPatch(const ModelSmoothCache::Strip& strip, u32 k)
+{
+	u32 i[3];
+	triCorners(k, i[0], i[1], i[2]);
+	const V3 P[3] { at(strip.corners, i[0]), at(strip.corners, i[1]), at(strip.corners, i[2]) };
+	const V3 N[3] { at(strip.normals, i[0]), at(strip.normals, i[1]), at(strip.normals, i[2]) };
+	return PnPatch(P, N, strip.triSmooth[k]);
+}
+
+// Decals (shirt logos...) are translucent strips of the same model floating just above the
+// surface. They follow the curved surface under them, else the bulge swallows them.
+constexpr float DecalMaxDistance = 1.5f;	// model units (the logos float ~0.35 above the shirt)
+
+// Nearest opaque triangle under point q: plane distance and barycentrics (clamped to the triangle)
+bool findAttach(const ModelSmoothCache& cache, const V3& q, ModelSmoothCache::Attach& best, bool strict)
+{
+	float bestScore = 1e30f;
+	for (u32 s = 0; s < cache.strips.size(); s++)
+	{
+		const ModelSmoothCache::Strip& strip = cache.strips[s];
+		if (strip.translucent)
+			continue;
+		for (u32 k = 0; k + 2 < strip.count; k++)
+		{
+			if (strip.triGrid[k] < 0)
+				continue;
+			u32 i0, i1, i2;
+			triCorners(k, i0, i1, i2);
+			const V3 A = at(strip.corners, i0), B = at(strip.corners, i1), C = at(strip.corners, i2);
+			const V3 e1 = B - A, e2 = C - A, d = q - A;
+			const float d11 = e1.dot(e1), d12 = e1.dot(e2), d22 = e2.dot(e2);
+			const float den = d11 * d22 - d12 * d12;
+			if (!(den > 1e-12f))
+				continue;
+			const float d1 = d.dot(e1), d2 = d.dot(e2);
+			float v = (d22 * d1 - d12 * d2) / den;
+			float w = (d11 * d2 - d12 * d1) / den;
+			float u = 1.f - v - w;
+			const float outside = std::max({ 0.f, -u, -v, -w });
+			u = std::max(u, 0.f); v = std::max(v, 0.f); w = std::max(w, 0.f);
+			const float sum = u + v + w;
+			u /= sum; v /= sum; w /= sum;
+			const V3 foot = A * u + B * v + C * w;
+			const V3 gap = q - foot;
+			const float dist = std::sqrt(gap.dot(gap));
+			if (strict && (dist > DecalMaxDistance || outside > 0.25f))
+				continue;
+			const float score = dist + outside * std::sqrt(d11 + d22);
+			if (score < bestScore)
+			{
+				bestScore = score;
+				best = { s, k, u, v, w };
+			}
+		}
+	}
+	return bestScore < 1e30f;
+}
+
+// Grid points of a decal strip: its own flat triangles moved by the surface's offset
+void evalDecal(ModelSmoothCache& cache, ModelSmoothCache::Strip& strip, int n)
+{
+	size_t a = 0;
+	for (u32 k = 0; k + 2 < strip.count; k++)
+	{
+		if (strip.triGrid[k] < 0)
+			continue;
+		u32 i0, i1, i2;
+		triCorners(k, i0, i1, i2);
+		const V3 A = at(strip.corners, i0), B = at(strip.corners, i1), C = at(strip.corners, i2);
+		float *out = &strip.grid[strip.triGrid[k]];
+		for (int r = 0; r <= n; r++)
+			for (int c = 0; c <= n - r; c++, a++)
+			{
+				const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
+				const ModelSmoothCache::Attach& at = strip.attach[a];
+				const V3 p = A * u + B * v + C * w
+						+ stripPatch(cache.strips[at.strip], at.tri).offset(at.u, at.v, at.w);
+				*out++ = p.x;
+				*out++ = p.y;
+				*out++ = p.z;
+			}
+	}
+}
+
+// Decides which translucent strips are decals and where each of their grid points sits
+void attachDecals(ModelSmoothCache& cache, int n)
+{
+	for (ModelSmoothCache::Strip& strip : cache.strips)
+	{
+		if (!strip.translucent)
+			continue;
+		// a decal: every vertex lies just above an opaque triangle of the model
+		bool decal = true;
+		ModelSmoothCache::Attach att;
+		for (u32 i = 0; i < strip.count && decal; i++)
+			decal = findAttach(cache, at(strip.corners, i), att, true);
+		if (!decal)
+			continue;
+		strip.decal = true;
+		for (u32 k = 0; k + 2 < strip.count; k++)
+		{
+			if (strip.triGrid[k] < 0)
+				continue;
+			u32 i0, i1, i2;
+			triCorners(k, i0, i1, i2);
+			const V3 A = at(strip.corners, i0), B = at(strip.corners, i1), C = at(strip.corners, i2);
+			for (int r = 0; r <= n; r++)
+				for (int c = 0; c <= n - r; c++)
+				{
+					const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
+					const V3 q = A * u + B * v + C * w;
+					if (!findAttach(cache, q, att, true))
+						findAttach(cache, q, att, false);
+					strip.attach.push_back(att);
+				}
+		}
+		evalDecal(cache, strip, n);
+		cache.decalStrips++;
+	}
+}
+}
+
+namespace
+{
+// VNBA_MODEL_SMOOTH_ANGLE=<degrees>: normals at the same position that differ by less than this
+// are averaged, so those creases get rounded too (0: the model's own normals, creases where the
+// model splits them)
+float mergeCos()
+{
+	static const float angle = getenv("VNBA_MODEL_SMOOTH_ANGLE") ? (float)atof(getenv("VNBA_MODEL_SMOOTH_ANGLE")) : 0.f;
+	return angle > 0.f ? std::cos(angle * 3.14159265f / 180.f) : 0.9995f;
+}
+
+// replaces each vertex normal by the average of its cluster (strip.cluster)
+void clusterNormals(std::vector<RawStrip>& raw, const ModelSmoothCache& cache)
+{
+	std::vector<V3> sum(cache.clusterCount, V3 { 0, 0, 0 });
+	for (size_t s = 0; s < raw.size(); s++)
+		for (u32 i = 0; i < raw[s].v.size(); i++)
+			sum[cache.strips[s].cluster[i]] = sum[cache.strips[s].cluster[i]] + raw[s].v[i].n;
+	for (V3& n : sum)
+	{
+		const float len = std::sqrt(n.dot(n));
+		if (len > 0.f)
+			n = n * (1.f / len);
+	}
+	for (size_t s = 0; s < raw.size(); s++)
+		for (u32 i = 0; i < raw[s].v.size(); i++)
+			raw[s].v[i].n = sum[cache.strips[s].cluster[i]];
 }
 }
 
@@ -254,6 +427,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 	if (same)
 	{
 		auto cache = std::make_shared<ModelSmoothCache>(*previous);
+		clusterNormals(raw, *cache);
 		std::vector<u8> moved;
 		for (size_t s = 0; s < raw.size(); s++)
 		{
@@ -272,7 +446,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 					any = true;
 				}
 			}
-			if (!any)
+			if (!any || strip.decal)
 				continue;
 			for (u32 k = 0; k + 2 < strip.count; k++)
 			{
@@ -286,6 +460,10 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 				cache->refreshedTriangles++;
 			}
 		}
+		// decals follow the surface under them (cheap: a few points)
+		for (ModelSmoothCache::Strip& strip : cache->strips)
+			if (strip.decal)
+				evalDecal(*cache, strip, n);
 		cache->refreshes++;
 		return cache;
 	}
@@ -299,6 +477,36 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		memcpy(&k.x, &p.x, 4); memcpy(&k.y, &p.y, 4); memcpy(&k.z, &p.z, 4);
 		return ids.emplace(k, (u32)ids.size()).first->second;
 	};
+	// normal clusters: per position, normals closer than the merge angle
+	{
+		const float cosMerge = mergeCos();
+		std::vector<std::vector<u32>> clustersAt;	// per position id: cluster indices
+		std::vector<V3> seed;
+		cache->strips.resize(raw.size());
+		for (size_t s = 0; s < raw.size(); s++)
+			for (const RawVertex& rv : raw[s].v)
+			{
+				const u32 id = idOf(rv.p);
+				if (id >= clustersAt.size())
+					clustersAt.resize(id + 1);
+				u32 found = ~0u;
+				for (u32 c : clustersAt[id])
+					if (seed[c].dot(rv.n) > cosMerge)
+					{
+						found = c;
+						break;
+					}
+				if (found == ~0u)
+				{
+					found = (u32)seed.size();
+					seed.push_back(rv.n);
+					clustersAt[id].push_back(found);
+				}
+				cache->strips[s].cluster.push_back(found);
+			}
+		cache->clusterCount = (u32)seed.size();
+		clusterNormals(raw, *cache);
+	}
 	struct Tri { u32 id[3]; const RawVertex *v[3]; bool valid; };
 	std::vector<std::vector<Tri>> tris(raw.size());
 	struct EdgeUse { const V3 *na, *nb; };	// normals at the lower and higher id
@@ -340,8 +548,9 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 
 	for (size_t s = 0; s < raw.size(); s++)
 	{
-		ModelSmoothCache::Strip strip;
+		ModelSmoothCache::Strip& strip = cache->strips[s];
 		strip.count = (u32)raw[s].v.size();
+		strip.translucent = raw[s].translucent;
 		for (const RawVertex& rv : raw[s].v)
 		{
 			strip.corners.insert(strip.corners.end(), { rv.p.x, rv.p.y, rv.p.z });
@@ -366,8 +575,8 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 			const V3 N[3] { t.v[0]->n, t.v[1]->n, t.v[2]->n };
 			evalTriangle(P, N, bits, n, &strip.grid[strip.triGrid.back()]);
 		}
-		cache->strips.push_back(std::move(strip));
 	}
+	attachDecals(*cache, n);
 	return cache;
 }
 
@@ -480,7 +689,9 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 	for (int i = first; i < end; i++)
 	{
 		PolyParam& pp = polys[i];
-		if (pp.count < 3)
+		// flat-shaded strips take each triangle's colour from one vertex: splitting them would
+		// change their colours
+		if (pp.count < 3 || !pp.pcw.Gouraud)
 			continue;
 		const Vertex v0 = ctx.verts[pp.first];
 		const Vertex vl = ctx.verts[pp.first + pp.count - 1];

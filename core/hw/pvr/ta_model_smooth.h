@@ -26,9 +26,19 @@ struct PolyParam;
 // One model of the game's 3D library, tessellated once in model space
 struct ModelSmoothCache
 {
+	// where a decal grid point sits on the opaque surface: triangle tri of strip strip, barycentrics
+	struct Attach
+	{
+		u32 strip, tri;
+		float u, v, w;
+	};
 	struct Strip
 	{
 		u32 count = 0;				// vertices of the original strip
+		bool translucent = false;
+		bool decal = false;			// translucent and lying on the opaque surface: follows it
+		std::vector<Attach> attach;	// decals: per grid point
+		std::vector<u32> cluster;	// per vertex: its normal cluster (averaged normals)
 		std::vector<float> corners;	// original positions (count x 3)
 		std::vector<float> normals;	// original normals (count x 3)
 		std::vector<float> grid;	// grid points (x3) of the valid triangles
@@ -39,6 +49,8 @@ struct ModelSmoothCache
 	int level = 1;
 	u32 smoothEdges = 0, creaseEdges = 0;
 	u32 refreshes = 0, refreshedTriangles = 0;
+	u32 decalStrips = 0;
+	u32 clusterCount = 0;
 };
 
 // One draw call of a model: the model and the game's matrix (XMTRX: model space to (w, x*w, y*w))

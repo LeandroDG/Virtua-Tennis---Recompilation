@@ -53,9 +53,10 @@ layout (set = 0, binding = 6) uniform sampler2D netTex;
 // Beams in the air (from the floodlight towers the game draws): volInfo = (density, cosine of the
 // beams' inner and outer half-angles, samples per beam crossed; density 0: off), volAim.w = beam
 // count, beamPos = apex (w: intensity), beamDir = axis.
-// bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength
+// bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength;
+// z = count of glowing things (emitPos: position, w = reach; emitCol: colour times intensity)
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; vec4 volInfo; vec4 volAim; vec4 bodyInfo;
-	vec4 beamPos[12]; vec4 beamDir[12]; };
+	vec4 beamPos[12]; vec4 beamDir[12]; vec4 emitPos[48]; vec4 emitCol[48]; };
 
 layout (push_constant) uniform pushBlock
 {
@@ -458,6 +459,38 @@ void main()
 		}
 		if (pc.fx.w > 0.0)
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
+	}
+
+	// Light from the glowing things (neon bars, lamps): each a small light, its reach limited,
+	// seen from here (a ray query that stops short of it: it is a caster too). Times this pixel's
+	// colour, like the bounce light (needs the colour: pc.fx.w).
+	const int emitters = int(bodyInfo.z);
+	if (emitters > 0 && pc.fx.w > 0.0)
+	{
+		vec3 eo = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
+		vec3 glow = vec3(0.0);
+		for (int k = 0; k < emitters; k++)
+		{
+			vec3 toE = emitPos[k].xyz - eo;
+			float d = length(toE);
+			float reach = emitPos[k].w;
+			if (d >= reach || d < 0.5)
+				continue;
+			vec3 Le = toE / d;
+			float ndl = dot(n, Le);
+			if (ndl <= 0.0)
+				continue;
+			float fall = (1.0 - d / reach);
+			fall *= fall / (1.0 + d * d / 400.0);
+			rayQueryEXT rq;
+			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, eo, 0.05, Le, max(d - 3.0, 0.1));
+			while (rayQueryProceedEXT(rq))
+				;
+			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+				continue;
+			glow += emitCol[k].rgb * (ndl * fall);
+		}
+		add += texelFetch(colorTex, ivec2(c), 0).rgb * glow;
 	}
 
 	// Where the net's shadow falls on the court: from the court point behind this pixel along the
@@ -1095,6 +1128,52 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const u32 netTris = (u32)(indices.size() / 3) - opaqueTris;
 	if (opaqueTris == 0)
 		return;
+	// Glowing things (aot_rt_emitter): their triangles grouped into up to 48 small lights (by
+	// proximity: a neon bar becomes a row of lights ~1 m apart, the whole bar glows)
+	struct Emitter { glm::vec3 sum; float weight; float color[3]; float reach; };
+	std::vector<Emitter> emitters;
+	if (cam.floodlights > 0)
+	{
+		static const float emitIntensity = getenv("VNBA_RT_EMIT") ? (float)atof(getenv("VNBA_RT_EMIT")) : 3.f;
+		auto addEmitter = [&](u32 a, u32 b, u32 c, const float color[3], float reach) {
+			if (!validVertex[a] || !validVertex[b] || !validVertex[c])
+				return;
+			const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
+			const float area = glm::length(glm::cross(p1 - p0, p2 - p0)) * 0.5f + 0.01f;
+			const glm::vec3 centroid = (p0 + p1 + p2) / 3.f;
+			for (Emitter& e : emitters)
+				if (e.color[0] == color[0] && e.color[1] == color[1] && glm::length(e.sum / e.weight - centroid) < 10.f)
+				{
+					e.sum += centroid * area;
+					e.weight += area;
+					return;
+				}
+			if (emitters.size() < 48)
+				emitters.push_back({ centroid * area, area, { color[0] * emitIntensity, color[1] * emitIntensity, color[2] * emitIntensity }, reach });
+		};
+		float color[3], reach;
+		for (const PolyParam& pp : ctx.global_param_op)
+			if (aot_rt_emitter(pp.tsp.full, pp.tcw.full, true, color, reach) && (size_t)pp.first + pp.count <= ctx.idx.size())
+			{
+				u32 stripPos = 0, prev[2] {};
+				for (u32 j = 0; j < pp.count; j++)
+				{
+					const u32 v = ctx.idx[pp.first + j];
+					if (v >= vertCount) { stripPos = 0; continue; }
+					if (stripPos >= 2)
+						addEmitter(prev[0], prev[1], v, color, reach);
+					prev[0] = prev[1];
+					prev[1] = v;
+					stripPos++;
+				}
+			}
+		for (const TranslucentRange& r : trRanges)
+		{
+			const PolyParam& pp = ctx.global_param_tr[r.poly];
+			if (aot_rt_emitter(pp.tsp.full, pp.tcw.full, false, color, reach))
+				forEachTriangle(ctx, r, [&](u32 a, u32 b, u32 c) { addEmitter(a, b, c, color, reach); });
+		}
+	}
 	// the net's texture coordinates per triangle corner, and its texture
 	Texture *netTexture = nullptr;
 	for (const PolyParam& pp : ctx.global_param_tr)
@@ -1135,7 +1214,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// Floodlights: placed in the court's frame, found from the net (its middle on the ground, its
 	// direction across the court; the towers are symmetric, so the signs don't matter). Without the
 	// net or the ground in view (close-ups), the game's light is used.
-	std::array<float, 128> lightData {};
+	std::array<float, 512> lightData {};
 	// shadows on players and objects: soft and subtle (VNBA_RT_BODY_CONE, VNBA_RT_BODY_STRENGTH)
 	static const float bodyCone = getenv("VNBA_RT_BODY_CONE") ? (float)atof(getenv("VNBA_RT_BODY_CONE")) : 0.25f;
 	static const float bodyStrength = getenv("VNBA_RT_BODY_STRENGTH") ? (float)atof(getenv("VNBA_RT_BODY_STRENGTH")) : 0.6f;
@@ -1212,6 +1291,15 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		}
 		lightData[27] = (float)beamCount;
 		beamsOn = density > 0.f;
+		lightData[30] = (float)emitters.size();
+		for (size_t i = 0; i < emitters.size(); i++)
+		{
+			const glm::vec3 p = emitters[i].sum / emitters[i].weight;
+			float *ep = &lightData[128 + i * 4];
+			float *ec = &lightData[128 + 192 + i * 4];
+			ep[0] = p.x; ep[1] = p.y; ep[2] = p.z; ep[3] = emitters[i].reach;
+			ec[0] = emitters[i].color[0]; ec[1] = emitters[i].color[1]; ec[2] = emitters[i].color[2]; ec[3] = 0.f;
+		}
 		if (getenv("VNBA_RT_LOGFLOOD") != nullptr && FrameCount % 100 == 0)
 			WARN_LOG(RENDERER, "RT flood: frame %u centre %.1f %.1f %.1f across %.3f %.3f %.3f up %.3f %.3f %.3f light0 %.1f %.1f %.1f",
 					FrameCount, centre.x, centre.y, centre.z, across.x, across.y, across.z, upDir.x, upDir.y, upDir.z,

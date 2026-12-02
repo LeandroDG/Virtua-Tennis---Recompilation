@@ -59,3 +59,6 @@ void aot_rt_frame(bool rayTracing, const void *key);
 bool aot_rt_is_net(u32 tsp, u32 tcw);
 // The polygon (opaque list) is the net's tape: a thin caster traced with the net at full resolution
 bool aot_rt_is_net_tape(u32 tsp, u32 tcw);
+// The polygon glows (floodlit courts: neon bars, lamps): its light's colour (linear, times
+// intensity) and reach (view-space units). opaque: the polygon's list.
+bool aot_rt_emitter(u32 tsp, u32 tcw, bool opaque, float color[3], float& reach);

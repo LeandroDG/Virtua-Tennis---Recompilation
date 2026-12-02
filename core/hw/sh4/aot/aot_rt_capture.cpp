@@ -276,6 +276,14 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 	// the same blending don't
 	if (requireUserClip && ((pp->pcw.full >> 16) & 3) != 2)
 		return;
+	// Floodlit courts (Virtua Tennis 2, Tokyo): the light pools the game paints on the ground in
+	// front of the neon bars; the bars' real light replaces them (see aot_rt_emitter)
+	if (dropCamera.floodlights > 0 && pp->tsp.full == 0x9401a45b && pp->tcw.full == 0xd0150300)
+	{
+		pp->first += pp->count;
+		pp->count = 0;
+		return;
+	}
 	for (const PolySignature& sig : dropSignatures)
 		if (pp->tsp.full == sig.tsp && (sig.tcw == 0 || pp->tcw.full == sig.tcw))
 		{
@@ -396,6 +404,29 @@ bool aot_rt_is_net(u32 tsp, u32 tcw)
 bool aot_rt_is_net_tape(u32 tsp, u32 tcw)
 {
 	return rtEnabled && tsp == gameAddr->tapeTsp && tcw == gameAddr->tapeTcw;
+}
+
+bool aot_rt_emitter(u32 tsp, u32 tcw, bool opaque, float color[3], float& reach)
+{
+	// Virtua Tennis 2, the Tokyo final: the green neon bars around the court (opaque) and the
+	// lamps along the advertising boards behind both baselines (glow sprites, ~2 m up)
+	struct Emitter { u32 tsp, tcw; bool opaque; float r, g, b, reach; };
+	static const Emitter vt2[] {
+		{ 0x200ca45b, 0xc81a4d00, true, 0.35f, 1.f, 0.35f, 60.f },
+		{ 0x8409a464, 0xc8159800, false, 1.f, 0.92f, 0.78f, 70.f },
+	};
+	if (!rtEnabled || strcmp(gameAddr->game, "vtenis2c") != 0)
+		return false;
+	for (const Emitter& e : vt2)
+		if (e.tsp == tsp && e.tcw == tcw && e.opaque == opaque)
+		{
+			color[0] = e.r;
+			color[1] = e.g;
+			color[2] = e.b;
+			reach = e.reach;
+			return true;
+		}
+	return false;
 }
 
 bool aot_rt_enable(bool enable)

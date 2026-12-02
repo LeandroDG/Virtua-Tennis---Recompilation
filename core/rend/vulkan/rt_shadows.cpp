@@ -49,8 +49,11 @@ layout (set = 0, binding = 4) uniform sampler2D colorTex;
 layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
 layout (set = 0, binding = 6) uniform sampler2D netTex;
 // Floodlights (night courts): info = (count, shadow rays per light, 1: they also shade players and
-// objects, light radius), pos = view-space position and w = share of the ground's light
-layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; };
+// objects, light radius), pos = view-space position and w = share of the ground's light.
+// Their beams in the air: volInfo = (density, cosine of the beam's inner and outer half-angles,
+// steps along each view ray; density 0: off), volAim = where they point (the court's centre).
+// bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength
+layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; vec4 volInfo; vec4 volAim; vec4 bodyInfo; };
 
 layout (push_constant) uniform pushBlock
 {
@@ -163,6 +166,44 @@ float blockedFraction(vec3 origin, vec3 L, float coneRadius, float tMin, float t
 	return blocked / float(rays);
 }
 
+// Light scattered towards the camera by the air in the floodlights' beams, along the view ray
+// dir from the camera to distance tEnd: ray marching, each step lit by the lights whose cone it is
+// in and that it sees (a ray query: what stands in a beam casts a shaft of shadow in the air).
+vec3 beams(vec3 dir, float tEnd, float jitter)
+{
+	vec3 sum = vec3(0.0);
+	const int lights = int(lightInfo.x);
+	if (volInfo.x <= 0.0 || lights == 0)
+		return sum;
+	const int steps = int(volInfo.w);
+	const float dt = tEnd / float(steps);
+	for (int s = 0; s < steps; s++)
+	{
+		vec3 X = dir * ((float(s) + jitter) * dt);
+		for (int k = 0; k < lights; k++)
+		{
+			vec3 toLight = lightPos[k].xyz - X;
+			float d = length(toLight);
+			vec3 Lk = toLight / d;
+			float cone = smoothstep(volInfo.z, volInfo.y, dot(-Lk, normalize(volAim.xyz - lightPos[k].xyz)));
+			if (cone <= 0.0)
+				continue;
+			rayQueryEXT rq;
+			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, X, 0.5, Lk, max(d - 5.0, 0.6));
+			while (rayQueryProceedEXT(rq))
+				;
+			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+				continue;
+			// Henyey-Greenstein phase (g 0.5, haze scatters forwards: brighter looking into a beam)
+			// and the light's falloff with distance
+			float cosTheta = dot(dir, -Lk);
+			float phase = 0.75 / pow(1.25 - cosTheta, 1.5) * 0.12;
+			sum += vec3(cone * phase / (1.0 + d * d / 90000.0));
+		}
+	}
+	return sum * dt * volInfo.x * vec3(1.0, 0.93, 0.8);
+}
+
 // Closest hit distance along a ray, or -1
 float traceClosest(vec3 origin, vec3 dir, float tMax)
 {
@@ -200,9 +241,16 @@ void main()
 	float w = wAt(c);
 	MulColor = vec4(1.0);
 	AddColor = vec4(0.0, 0.0, 0.0, 1.0);
+	const float bayerJitter[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+	const float jitter = (bayerJitter[(uint(lc.y) & 3u) * 4u + (uint(lc.x) & 3u)] + 0.5) / 16.0;
 	if (w == 0.0 || w > 3000.0)
+	{
+		// the sky and the far background: the beams in front of them
+		AddColor.rgb = beams(normalize(viewAt(c, 1.0)), 800.0, jitter);
 		return;
+	}
 	vec3 P = viewAt(c, w);
+	const vec3 beamLight = beams(normalize(P), min(length(P), 800.0), jitter);
 	// Normal from the neighbours on the same surface
 	float wr = wAt(c + vec2(1, 0)), wl = wAt(c - vec2(1, 0));
 	float wd = wAt(c + vec2(0, 1)), wu = wAt(c - vec2(0, 1));
@@ -262,7 +310,8 @@ void main()
 	vec3 L = normalize(pc.light.xyz);
 	float ndl = dot(n, L);
 	// (not on flat billboards facing the camera, like the photos behind the player cards)
-	float upright = pc.light.w * (1.0 - smoothstep(0.998, 0.9995, abs(n.z)));
+	// (subtler: the faces' low-poly shapes show in their shadows, e.g. the chin's on the neck)
+	float upright = pc.light.w * bodyInfo.y * (1.0 - smoothstep(0.998, 0.9995, abs(n.z)));
 	float receiver = max(horizontal, upright);
 	// Players and objects: close hits are skipped, their low-poly faces near the light's grazing
 	// angle would show their facets
@@ -294,7 +343,7 @@ void main()
 				float ndlk = dot(n, Lk);
 				if (ndlk <= 0.02)
 					continue;
-				float coneRadius = mix(0.05, lightInfo.w / dist, horizontal);
+				float coneRadius = mix(bodyInfo.x, lightInfo.w / dist, horizontal);
 				float tMax = min(mix(15.0, pc.misc.w, horizontal), dist);
 				float blocked = blockedFraction(shadowOrigin, Lk, coneRadius, tMin, tMax, rays, rot + float(k) * 1.618);
 				bool netHit;
@@ -311,8 +360,8 @@ void main()
 		float shadowed = pc.misc.z / min(1.0, pc.misc.z + ndl);
 		// Soft shadows: rays spread over a cone the size of a light source (~0.7 deg), the pattern
 		// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions.
-		// Players and objects: a wider cone (softer shadow).
-		const float coneRadius = mix(0.05, 0.012, horizontal);
+		// Players and objects: a much wider cone (soft shadows: their faces' facets would show).
+		const float coneRadius = mix(bodyInfo.x, 0.012, horizontal);
 		// On non-horizontal surfaces only close occluders count (an arm or a racket on the body,
 		// ~1.5 m): backdrops (e.g. the photos behind the player cards) would show far shadows
 		float tMax = mix(15.0, pc.misc.w, horizontal);
@@ -396,7 +445,7 @@ void main()
 			netStrength = max(netStrength, 0.004);
 	}
 	MulColor = vec4(mul, netStrength);
-	AddColor = vec4(add, 1.0);
+	AddColor = vec4(add + beamLight, 1.0);
 }
 #else
 // Pass 2: full-res depth-aware upsample over 5x5 low-res pixels, weights (0.5, 1, 1, 1, 0.5) per
@@ -408,7 +457,13 @@ void main()
 	float w = wAt(c);
 	FragColor = vec4(BLUR_PASS == 1 ? 1.0 : 0.0);
 	if (w == 0.0)
+	{
+#if BLUR_PASS == 2
+		// the sky: the floodlights' beams in front of it (smooth, no depth to follow)
+		FragColor = vec4(texture(addTex, c / pc.misc.x / vec2(textureSize(addTex, 0))).rgb, 1.0);
+#endif
 		return;
+	}
 	vec3 P = viewAt(c, w);
 	const bool onGround = snapGround(P);
 	w = P.z;
@@ -1054,7 +1109,13 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// Floodlights: placed in the court's frame, found from the net (its middle on the ground, its
 	// direction across the court; the towers are symmetric, so the signs don't matter). Without the
 	// net or the ground in view (close-ups), the game's light is used.
-	std::array<float, 20> lightData {};
+	std::array<float, 32> lightData {};
+	// shadows on players and objects: soft and subtle (VNBA_RT_BODY_CONE, VNBA_RT_BODY_STRENGTH)
+	static const float bodyCone = getenv("VNBA_RT_BODY_CONE") ? (float)atof(getenv("VNBA_RT_BODY_CONE")) : 0.25f;
+	static const float bodyStrength = getenv("VNBA_RT_BODY_STRENGTH") ? (float)atof(getenv("VNBA_RT_BODY_STRENGTH")) : 0.6f;
+	lightData[28] = bodyCone;
+	lightData[29] = bodyStrength;
+	bool beamsOn = false;
 	if (cam.floodlights > 0 && groundValid && netMeshTris > 0)
 	{
 		glm::vec3 centre(0.f);
@@ -1095,6 +1156,17 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			lightData[4 + i * 4 + 2] = p.z;
 			lightData[4 + i * 4 + 3] = cam.flood[i][3];
 		}
+		// the beams in the air: VNBA_RT_VOL = density (0: off), VNBA_RT_VOL_STEPS
+		static const float density = getenv("VNBA_RT_VOL") ? (float)atof(getenv("VNBA_RT_VOL")) : 0.f;
+		static const int steps = std::clamp(getenv("VNBA_RT_VOL_STEPS") ? atoi(getenv("VNBA_RT_VOL_STEPS")) : 8, 1, 64);
+		lightData[20] = density;
+		lightData[21] = std::cos(glm::radians(15.f));
+		lightData[22] = std::cos(glm::radians(35.f));
+		lightData[23] = (float)steps;
+		lightData[24] = centre.x;
+		lightData[25] = centre.y;
+		lightData[26] = centre.z;
+		beamsOn = density > 0.f;
 		if (getenv("VNBA_RT_LOGFLOOD") != nullptr && FrameCount % 100 == 0)
 			WARN_LOG(RENDERER, "RT flood: frame %u centre %.1f %.1f %.1f across %.3f %.3f %.3f up %.3f %.3f %.3f light0 %.1f %.1f %.1f",
 					FrameCount, centre.x, centre.y, centre.z, across.x, across.y, across.z, upDir.x, upDir.y, upDir.z,
@@ -1304,7 +1376,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, descSet, nullptr);
 	cmdBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
 	cmdBuffer.draw(4, 1, 0, 0);
-	if (readsColor)
+	if (readsColor || beamsOn)
 	{
 		cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *addPipeline);
 		cmdBuffer.draw(4, 1, 0, 0);

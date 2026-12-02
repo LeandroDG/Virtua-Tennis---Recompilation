@@ -453,6 +453,11 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;	// full-screen 2D layer (fade)
 	if (!exactDepth)
 		return;
+	// The 2D art is point sampled. A flat polygon with a bilinear-filtered texture is a 3D plane
+	// facing the camera (VT2 intro player cards and their background): its depths are equal only
+	// up to rounding, exactly in some frames and 1 ulp apart in others, so it must never be squeezed.
+	if (pp->pcw.Texture && pp->tsp.FilterMode != 0)
+		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;
 }

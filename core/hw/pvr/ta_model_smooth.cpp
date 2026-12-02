@@ -760,7 +760,8 @@ void findSeams(const std::vector<ModelSmoothDraw>& draws)
 			{
 				const OpenEdge& p = openEdges[list[i]];
 				const OpenEdge& q = openEdges[list[j]];
-				if (p.draw == q.draw)
+				// (different subdivision levels would not meet along a curved edge)
+				if (p.draw == q.draw || draws[p.draw].model->level != draws[q.draw].model->level)
 					continue;
 				bool agree;
 				if (samePoint(p.a, q.a) && samePoint(p.b, q.b))
@@ -857,6 +858,10 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			continue;
 		const ModelSmoothCache& model = *draws[found->draw].model;
 		const ModelSmoothCache::Strip& s = model.strips[found->strip];
+		// other translucent parts (a water bottle around its label...) stay as they are: curving
+		// them makes them cut through what they wrap
+		if (s.translucent && !s.decal)
+			continue;
 		const float *m = draws[found->draw].m;
 		const int n = model.level;
 		const int gridSize = (n + 1) * (n + 2) / 2;

@@ -299,7 +299,9 @@ void aot_rt_frame(bool rayTracing, const void *key)
 		if (!envOverride)
 			dropSignatures = game == "vtenis2c" ? vt2Shadows : game == "vtennis" ? vt1Shadows : std::vector<PolySignature>();
 	}
-	dropBakedShadows = (rayTracing ? aot_rt_camera(key).valid : envList != nullptr) && !dropSignatures.empty();
+	// (not when the game has no directional light: ray tracing draws no shadows then, keep its own)
+	const RtCamera cam = aot_rt_camera(key);
+	dropBakedShadows = (rayTracing ? cam.valid && cam.ambient < 0.99f : envList != nullptr) && !dropSignatures.empty();
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)
 	{

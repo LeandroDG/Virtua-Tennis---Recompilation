@@ -48,5 +48,5 @@ RtCamera aot_rt_camera(const void *key = nullptr);
 // baked shadow polygons while ray-traced shadows are on
 // (key: the list's rend_context, see aot_rt_latch)
 void aot_rt_frame(bool rayTracing, const void *key);
-// The polygon (translucent list, by TSP) is the court net: a partial shadow caster
-bool aot_rt_is_net(u32 tsp);
+// The polygon (translucent list) is the court net, an alpha-textured shadow caster
+bool aot_rt_is_net(u32 tsp, u32 tcw);

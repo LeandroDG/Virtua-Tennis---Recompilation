@@ -39,9 +39,23 @@ public:
 	// The option is on and the device and the game support it
 	static bool active();
 
-	// A translucent polygon lying flat on a horizontal surface (court lines, logos, marks). The
-	// drawer draws them before the ray tracing pass so that shadows darken them too.
-	static bool isGroundDecal(const rend_context& ctx, const PolyParam& pp);
+	// The translucent list's triangles. With per-triangle sorting (the default) a PolyParam's
+	// first/count are its vertex range and its triangles are listed in ctx.sortedTriangles
+	// (strip = false: first/count index triangles in ctx.idx); otherwise first/count are an index
+	// strip (strip = true).
+	struct TranslucentRange
+	{
+		u32 poly;
+		u32 first;
+		u32 count;
+		bool strip;
+	};
+	// pass: index in ctx.render_passes, -1 for all
+	static void translucentRanges(const rend_context& ctx, int pass, std::vector<TranslucentRange>& ranges);
+	// Translucent polygons lying flat on a horizontal surface below the camera (court lines,
+	// logos, marks), indexed like ctx.global_param_tr. The drawer draws them before the ray
+	// tracing pass so that shadows darken them too.
+	static std::vector<bool> groundDecals(const rend_context& ctx, const std::vector<TranslucentRange>& ranges);
 
 	void term();
 	// Outside a render pass: color in eColorAttachmentOptimal, depth in eDepthStencilReadOnlyOptimal.
@@ -67,9 +81,12 @@ private:
 	std::unique_ptr<FramebufferAttachment> addImage;
 	vk::UniqueFramebuffer shadowFramebuffer;
 	vk::UniqueSampler sampler;
+	vk::UniqueSampler netSampler;	// repeat, linear
 	vk::UniqueDescriptorPool descPool;
 	std::vector<vk::DescriptorSet> descSets;
 	u32 descIndex = 0;
 	std::vector<float> positions;
 	std::vector<u32> indices;
+	std::vector<float> netUVs;
+	std::vector<TranslucentRange> trRanges;
 };

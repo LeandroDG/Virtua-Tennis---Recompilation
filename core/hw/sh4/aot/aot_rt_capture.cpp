@@ -52,11 +52,12 @@ struct GameAddresses
 	const char *game;
 	u32 drawModelA, drawModelB;
 	u32 lightDir;
-	u32 netTsp;		// TSP of the net mesh (translucent, textured), 0: unknown
+	// the court net: translucent, alpha-textured mesh (TSP and TCW, the texture's address)
+	u32 netTsp, netTcw;
 };
 constexpr GameAddresses Games[] {
-	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700, 0x84082452 },
-	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338, 0 },
+	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700, 0x9400225b, 0xd0101d5c },
+	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338, 0x9400225b, 0xd011d800 },
 };
 // First 32 bytes of both wrappers (position-independent code, identical in both games)
 constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60, 0x22, 0x4F, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
@@ -305,9 +306,9 @@ void aot_rt_frame(bool rayTracing, const void *key)
 	}
 }
 
-bool aot_rt_is_net(u32 tsp)
+bool aot_rt_is_net(u32 tsp, u32 tcw)
 {
-	return rtEnabled && gameAddr->netTsp != 0 && tsp == gameAddr->netTsp;
+	return rtEnabled && tsp == gameAddr->netTsp && tcw == gameAddr->netTcw;
 }
 
 bool aot_rt_enable(bool enable)

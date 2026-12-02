@@ -44,6 +44,9 @@ layout (set = 0, binding = 1) uniform accelerationStructureEXT tlas;
 layout (set = 0, binding = 2) uniform sampler2D mulTex;
 layout (set = 0, binding = 3) uniform sampler2D addTex;
 layout (set = 0, binding = 4) uniform sampler2D colorTex;
+// the net: texture coordinates of its triangles (3 per triangle, geometry 1) and its texture
+layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
+layout (set = 0, binding = 6) uniform sampler2D netTex;
 
 layout (push_constant) uniform pushBlock
 {
@@ -52,7 +55,7 @@ layout (push_constant) uniform pushBlock
 	vec4 proj;			// fx, fy, cx, cy
 	vec4 light;			// xyz: direction towards the light, w: shadow strength on non-horizontal surfaces
 	vec4 up;			// world up direction, w = 1 if known
-	vec4 misc;			// x: full-res pixels per low-res pixel, y: unused, z: game ambient, w: shadow ray length
+	vec4 misc;			// x: full-res pixels per low-res pixel, y: 1 if the net texture is bound, z: game ambient, w: shadow ray length
 	vec4 fx;			// x/y: horizontal receiver smoothstep on dot(normal, up), z: AO strength, w: bounce strength
 } pc;
 
@@ -171,6 +174,7 @@ void main()
 	}
 	vec3 mul = vec3(1.0);
 	vec3 add = vec3(0.0);
+	float netShadow = 1.0;	// alpha of MulColor: not blurred by pass 2
 
 	// Sun shadow. The game lights its models with ambient + max(0, n.l) (see aot_rt_capture.h):
 	// a point in shadow only keeps the ambient part. Horizontal surfaces get the full effect,
@@ -200,18 +204,36 @@ void main()
 			float r = coneRadius * sqrt((float(i) + 0.5) / float(RAYS));
 			float a = rot + float(i) * 2.3999632;
 			vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
-			// opaque hits block, each crossing of the net (candidate hits) lets 60% through
+			// opaque casters (the net, not opaque, is left out)
 			rayQueryEXT rq;
-			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT, 0xFF, shadowOrigin, 0.02, dir, tMax);
-			float transmitted = 1.0;
+			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, shadowOrigin, 0.02, dir, tMax);
 			while (rayQueryProceedEXT(rq))
-				if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
-					transmitted *= 0.6;
+				;
 			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
-				transmitted = 0.0;
-			blocked += 1.0 - transmitted;
+				blocked += 1.0;
 		}
 		mul *= 1.0 - (1.0 - shadowed) * receiver * blocked / float(RAYS);
+
+		// The net: one ray through the centre of the light, no rotation pattern, so that pass 2
+		// can keep its holes sharp (it isn't blurred, see netShadow). Its texture's alpha is the
+		// thread (1) or a hole (0).
+		rayQueryEXT rq;
+		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullOpaqueEXT, 0xFF, shadowOrigin, 0.02, L, tMax);
+		float transmitted = 1.0;
+		while (rayQueryProceedEXT(rq))
+			if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
+			{
+				if (pc.misc.y > 0.0)
+				{
+					int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+					vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+					vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
+					transmitted *= 1.0 - smoothstep(0.3, 0.7, textureLod(netTex, uv, 0.0).a);
+				}
+				else
+					transmitted *= 0.6;
+			}
+		netShadow = 1.0 - (1.0 - shadowed) * receiver * (1.0 - transmitted);
 	}
 
 	// Ambient occlusion and one bounce of light: cosine-weighted rays over the hemisphere. Close
@@ -265,7 +287,7 @@ void main()
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
 	}
 
-	MulColor = vec4(mul, 1.0);
+	MulColor = vec4(mul, netShadow);
 	AddColor = vec4(add, 1.0);
 }
 #else
@@ -299,6 +321,10 @@ void main()
 		}
 	if (weights > 0.0)
 		FragColor = vec4(sum / weights, 1.0);
+#if BLUR_PASS == 1
+	// the net's shadow, sharp: the low-res pixel under this one
+	FragColor.rgb *= texelFetch(mulTex, ivec2(b), 0).a;
+#endif
 }
 #endif
 )";
@@ -335,30 +361,108 @@ bool VulkanRTShadows::active()
 	return supported;
 }
 
-bool VulkanRTShadows::isGroundDecal(const rend_context& ctx, const PolyParam& pp)
+namespace {
+// Calls f(a, b, c) for each triangle of a translucent range (vertex indices)
+template<typename F>
+void forEachTriangle(const rend_context& ctx, const VulkanRTShadows::TranslucentRange& r, F f)
 {
+	if ((size_t)r.first + r.count > ctx.idx.size())
+		return;
+	const u32 vertCount = (u32)ctx.verts.size();
+	if (!r.strip)
+	{
+		for (u32 j = 0; j + 2 < r.count; j += 3)
+		{
+			const u32 a = ctx.idx[r.first + j], b = ctx.idx[r.first + j + 1], c = ctx.idx[r.first + j + 2];
+			if (a < vertCount && b < vertCount && c < vertCount)
+				f(a, b, c);
+		}
+		return;
+	}
+	u32 stripPos = 0;
+	u32 prev[2] {};
+	for (u32 j = 0; j < r.count; j++)
+	{
+		const u32 v = ctx.idx[r.first + j];
+		if (v >= vertCount)
+		{
+			stripPos = 0;	// restart
+			continue;
+		}
+		if (stripPos >= 2)
+		{
+			u32 a = prev[0], b = prev[1];
+			if (stripPos & 1)
+				std::swap(a, b);
+			if (a != b && b != v && a != v)
+				f(a, b, v);
+		}
+		prev[0] = prev[1];
+		prev[1] = v;
+		stripPos++;
+	}
+}
+}
+
+void VulkanRTShadows::translucentRanges(const rend_context& ctx, int passIndex, std::vector<TranslucentRange>& ranges)
+{
+	ranges.clear();
+	RenderPass previous {};
+	for (int p = 0; p < (int)ctx.render_passes.size(); p++)
+	{
+		const RenderPass& pass = ctx.render_passes[p];
+		if (passIndex < 0 || p == passIndex)
+		{
+			if (pass.autosort && !config::PerStripSorting)
+			{
+				for (u32 i = previous.sorted_tr_count; i < pass.sorted_tr_count && i < ctx.sortedTriangles.size(); i++)
+				{
+					const SortedTriangle& t = ctx.sortedTriangles[i];
+					if (t.count != 0 && t.polyIndex < ctx.global_param_tr.size())
+						ranges.push_back({ t.polyIndex, t.first, t.count, false });
+				}
+			}
+			else
+			{
+				for (u32 i = previous.tr_count; i < pass.tr_count && i < ctx.global_param_tr.size(); i++)
+					if (ctx.global_param_tr[i].count > 2)
+						ranges.push_back({ i, ctx.global_param_tr[i].first, ctx.global_param_tr[i].count, true });
+			}
+		}
+		previous = pass;
+	}
+}
+
+std::vector<bool> VulkanRTShadows::groundDecals(const rend_context& ctx, const std::vector<TranslucentRange>& ranges)
+{
+	std::vector<bool> decal(ctx.global_param_tr.size());
 	const RtCamera cam = aot_rt_camera(&ctx);
 	// only when this frame's up direction is well established (not in close-ups, where a backdrop
-	// could pass for the ground), depth-writing polygons
-	if (!cam.valid || cam.upAgreeing < 8 || pp.isp.ZWriteDis || pp.count < 3 || (size_t)pp.first + pp.count > ctx.idx.size())
-		return false;
-	// all vertices at the same height (within ~5 cm), below the camera
-	float minH = 1e30f, maxH = -1e30f;
-	for (u32 j = 0; j < pp.count; j++)
-	{
-		const u32 i = ctx.idx[pp.first + j];
-		if (i >= ctx.verts.size())
-			continue;	// restart
+	// could pass for the ground)
+	if (!cam.valid || cam.upAgreeing < 8)
+		return decal;
+	// per polygon: height range of its vertices (h: height above the camera), any vertex out of range
+	std::vector<float> minH(decal.size(), 1e30f), maxH(decal.size(), -1e30f);
+	std::vector<bool> bad(decal.size());
+	auto height = [&](u32 i, u32 poly) {
 		const Vertex& v = ctx.verts[i];
 		const float w = v.z > 0.f ? 1.f / v.z : 0.f;
 		if (w < 2.f || w > 5000.f)
-			return false;
+		{
+			bad[poly] = true;
+			return;
+		}
 		const float h = (v.x - cam.cx) * w / cam.fx * cam.up[0] + (v.y - cam.cy) * w / cam.fy * cam.up[1] + w * cam.up[2];
-		minH = std::min(minH, h);
-		maxH = std::max(maxH, h);
-	}
-	// (h: height above the camera)
-	return maxH - minH < 0.5f && maxH < -3.f;
+		minH[poly] = std::min(minH[poly], h);
+		maxH[poly] = std::max(maxH[poly], h);
+	};
+	for (const TranslucentRange& r : ranges)
+		forEachTriangle(ctx, r, [&](u32 a, u32 b, u32 c) { height(a, r.poly); height(b, r.poly); height(c, r.poly); });
+	// depth-writing polygons, all vertices at the same height (within ~5 cm), below the camera
+	for (size_t i = 0; i < decal.size(); i++)
+		decal[i] = !bad[i] && maxH[i] >= minH[i] && !ctx.global_param_tr[i].isp.ZWriteDis
+				&& maxH[i] - minH[i] < 0.5f && maxH[i] < -3.f;
+	return decal;
 }
 
 void VulkanRTShadows::term()
@@ -372,6 +476,7 @@ void VulkanRTShadows::term()
 	descSets.clear();
 	descPool.reset();
 	sampler.reset();
+	netSampler.reset();
 	pipeline.reset();
 	pipelineLayout.reset();
 	descSetLayout.reset();
@@ -416,12 +521,14 @@ bool VulkanRTShadows::init()
 				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead);
 		shadowRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), lowAttachments, lowSubpass, shadowDependency));
 
-		std::array<vk::DescriptorSetLayoutBinding, 5> bindings = {
+		std::array<vk::DescriptorSetLayoutBinding, 7> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(5, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
@@ -488,9 +595,14 @@ bool VulkanRTShadows::init()
 				vk::SamplerMipmapMode::eNearest, vk::SamplerAddressMode::eClampToEdge, vk::SamplerAddressMode::eClampToEdge,
 				vk::SamplerAddressMode::eClampToEdge, 0.f, false, 1.f, false, vk::CompareOp::eNever, 0.f, 0.f,
 				vk::BorderColor::eFloatOpaqueBlack));
+		netSampler = device.createSamplerUnique(vk::SamplerCreateInfo(vk::SamplerCreateFlags(), vk::Filter::eLinear, vk::Filter::eLinear,
+				vk::SamplerMipmapMode::eNearest, vk::SamplerAddressMode::eRepeat, vk::SamplerAddressMode::eRepeat,
+				vk::SamplerAddressMode::eRepeat, 0.f, false, 1.f, false, vk::CompareOp::eNever, 0.f, 0.f,
+				vk::BorderColor::eFloatOpaqueBlack));
 
-		std::array<vk::DescriptorPoolSize, 2> poolSizes = {
-			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 4),
+		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
+			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 5),
+			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount),
 		};
 		descPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount, poolSizes));
@@ -541,7 +653,7 @@ namespace {
 // Everything a frame's acceleration structures use, released when the frame is done
 struct RTFrameResources : public Deletable
 {
-	std::unique_ptr<BufferData> vertices, indices, instances;
+	std::unique_ptr<BufferData> vertices, indices, instances, netUVs;
 	std::unique_ptr<BufferData> blasBuffer, tlasBuffer, scratch;
 	vk::UniqueAccelerationStructureKHR blas, tlas;
 	vk::UniqueFramebuffer framebuffer;
@@ -645,12 +757,39 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		if (!isOverlayProp(pp))
 			addTriangles(pp);
 	const u32 opaqueTris = (u32)(indices.size() / 3);
-	for (const PolyParam& pp : ctx.global_param_tr)
-		if (aot_rt_is_net(pp.tsp.full))
-			addTriangles(pp);
+	translucentRanges(ctx, -1, trRanges);
+	for (const TranslucentRange& r : trRanges)
+	{
+		const PolyParam& pp = ctx.global_param_tr[r.poly];
+		if (aot_rt_is_net(pp.tsp.full, pp.tcw.full))
+			forEachTriangle(ctx, r, [&](u32 a, u32 b, u32 c) {
+				if (validVertex[a] && validVertex[b] && validVertex[c])
+				{
+					indices.push_back(a);
+					indices.push_back(b);
+					indices.push_back(c);
+				}
+			});
+	}
 	const u32 netTris = (u32)(indices.size() / 3) - opaqueTris;
 	if (opaqueTris == 0)
 		return;
+	// the net's texture coordinates per triangle corner, and its texture
+	Texture *netTexture = nullptr;
+	for (const PolyParam& pp : ctx.global_param_tr)
+		if (aot_rt_is_net(pp.tsp.full, pp.tcw.full) && pp.texture != nullptr)
+		{
+			netTexture = static_cast<Texture *>(pp.texture);
+			break;
+		}
+	netUVs.clear();
+	for (size_t i = (size_t)opaqueTris * 3; i < indices.size(); i++)
+	{
+		netUVs.push_back(ctx.verts[indices[i]].u);
+		netUVs.push_back(ctx.verts[indices[i]].v);
+	}
+	if (netUVs.empty())
+		netUVs.resize(2);
 
 	vk::Device device = getDevice();
 	auto res = std::make_unique<RTFrameResources>();
@@ -661,6 +800,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		res->vertices->upload((u32)(positions.size() * sizeof(float)), positions.data());
 		res->indices = std::make_unique<BufferData>(indices.size() * sizeof(u32), inputUsage);
 		res->indices->upload((u32)(indices.size() * sizeof(u32)), indices.data());
+		res->netUVs = std::make_unique<BufferData>(netUVs.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
+		res->netUVs->upload((u32)(netUVs.size() * sizeof(float)), netUVs.data());
 
 		// Bottom level: the frame's triangles. Geometry 1 (the net) isn't opaque: ray queries see
 		// its hits as candidates.
@@ -763,13 +904,20 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// without a readable color, a placeholder (not read: the bounce light is off)
 	vk::DescriptorImageInfo colorInfo = readsColor ? vk::DescriptorImageInfo(*sampler, colorView, vk::ImageLayout::eShaderReadOnlyOptimal)
 			: depthInfo;
+	vk::DescriptorBufferInfo netUVInfo(*res->netUVs->buffer, 0, VK_WHOLE_SIZE);
+	// without the net's texture, a placeholder (not read)
+	vk::DescriptorImageInfo netTexInfo = netTexture != nullptr
+			? vk::DescriptorImageInfo(*netSampler, netTexture->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal)
+			: depthInfo;
 	vk::WriteDescriptorSetAccelerationStructureKHR asInfo(*res->tlas);
-	std::array<vk::WriteDescriptorSet, 5> writes = {
+	std::array<vk::WriteDescriptorSet, 7> writes = {
 		vk::WriteDescriptorSet(descSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
 		vk::WriteDescriptorSet(descSet, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
 		vk::WriteDescriptorSet(descSet, 2, 0, vk::DescriptorType::eCombinedImageSampler, mulInfo),
 		vk::WriteDescriptorSet(descSet, 3, 0, vk::DescriptorType::eCombinedImageSampler, addInfo),
 		vk::WriteDescriptorSet(descSet, 4, 0, vk::DescriptorType::eCombinedImageSampler, colorInfo),
+		vk::WriteDescriptorSet(descSet, 5, 0, vk::DescriptorType::eStorageBuffer, nullptr, netUVInfo),
+		vk::WriteDescriptorSet(descSet, 6, 0, vk::DescriptorType::eCombinedImageSampler, netTexInfo),
 	};
 	device.updateDescriptorSets(writes, nullptr);
 
@@ -787,7 +935,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// backdrop could pass for the ground)
 	pc.up[3] = cam.upValid && cam.upAgreeing >= 8 ? 1.f : 0.f;
 	pc.misc[0] = scale;
-	pc.misc[1] = 0.f;
+	pc.misc[1] = netTexture != nullptr ? 1.f : 0.f;
 	// the game's ambient level sets how dark a shadow is (1: no directional light, no shadows)
 	pc.misc[2] = (effects & 1) ? std::clamp(cam.ambient, 0.f, 1.f) : 1.f;
 	// Shadow rays stop after ~15 m: players, chairs, the net and the umpire chair cast shadows, the

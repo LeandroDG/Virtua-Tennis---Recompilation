@@ -398,15 +398,15 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
 		{
 			// Court lines and other translucent decals on the ground: drawn now so that the
 			// ray-traced shadows darken them, and skipped later (count = 0)
-			for (u32 i = previous_pass.tr_count; i < current_pass.tr_count; i++)
-			{
-				PolyParam& pp = rendContext->global_param_tr[i];
-				if (pp.count > 2 && VulkanRTShadows::isGroundDecal(*rendContext, pp))
-				{
-					DrawPoly(cmdBuffer, ListType_Translucent, false, pp, pp.first, pp.count);
-					pp.count = 0;
-				}
-			}
+			std::vector<VulkanRTShadows::TranslucentRange> ranges;
+			VulkanRTShadows::translucentRanges(*rendContext, render_pass, ranges);
+			const std::vector<bool> decal = VulkanRTShadows::groundDecals(*rendContext, ranges);
+			for (const VulkanRTShadows::TranslucentRange& r : ranges)
+				if (decal[r.poly])
+					DrawPoly(cmdBuffer, ListType_Translucent, !r.strip, rendContext->global_param_tr[r.poly], r.first, r.count);
+			for (size_t i = 0; i < decal.size(); i++)
+				if (decal[i])
+					rendContext->global_param_tr[i].count = 0;
 		}
 		if (render_pass + 1 == (int)rendContext->render_passes.size() && SplitForSSAO())
 		{

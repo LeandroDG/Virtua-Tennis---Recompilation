@@ -575,6 +575,8 @@ struct DX11OITRenderer : public DX11Renderer
 			drawList<ListType_Opaque, false, DX11OITShaders::Color>(rendContext->global_param_op, previous_pass.op_count, op_count);
 			drawList<ListType_Punch_Through, false, DX11OITShaders::Color>(rendContext->global_param_pt, previous_pass.pt_count, pt_count);
 		    deviceContext->PSSetShaderResources(4, 1, &nullView);
+			if (config::SSAO && render_pass == render_pass_count - 1)
+				ssao.apply(depthStencilTex2);
 
 			//
 			// PASS 3: Render TR to a-buffers

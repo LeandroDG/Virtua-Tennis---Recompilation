@@ -392,6 +392,14 @@ bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)
 		DrawList(cmdBuffer, ListType_Opaque, false, rendContext->global_param_op, previous_pass.op_count, current_pass.op_count);
 		DrawList(cmdBuffer, ListType_Punch_Through, false, rendContext->global_param_pt, previous_pass.pt_count, current_pass.pt_count);
 		DrawModVols(cmdBuffer, previous_pass.mvo_count, current_pass.mvo_count - previous_pass.mvo_count);
+		if (render_pass + 1 == (int)rendContext->render_passes.size() && SplitForSSAO())
+		{
+			// New render pass instance after the occlusion pass: rebind the frame state
+			descriptorSets.bindPerFrameDescriptorSets(cmdBuffer);
+			cmdBuffer.bindVertexBuffers(0, curMainBuffer, {0});
+			cmdBuffer.bindIndexBuffer(curMainBuffer, offsets.indexOffset, vk::IndexType::eUint32);
+			cmdBuffer.pushConstants<float>(pipelineManager->GetPipelineLayout(), vk::ShaderStageFlagBits::eFragment, 0, pushConstants);
+		}
 		if (current_pass.autosort)
         {
 			if (!config::PerStripSorting)
@@ -436,14 +444,20 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 	vk::CommandBuffer commandBuffer = commandPool->Allocate(true);
 	commandBuffer.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
 
-	if (!depthAttachment || width > depthAttachment->getExtent().width || height > depthAttachment->getExtent().height)
+	if (!depthAttachment || width > depthAttachment->getExtent().width || height > depthAttachment->getExtent().height
+			|| depthSampled != config::SSAO)
 	{
 		if (!depthAttachment)
 			depthAttachment = std::make_unique<FramebufferAttachment>(context->GetPhysicalDevice(), device);
 		else
 			GetContext()->WaitIdle();
-		depthAttachment->Init(width, height, GetContext()->GetDepthFormat(),
-				vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransientAttachment,
+		// SSAO samples the depth buffer
+		depthSampled = config::SSAO;
+		const u32 depthWidth = std::max(width, depthAttachment->getExtent().width);
+		const u32 depthHeight = std::max(height, depthAttachment->getExtent().height);
+		depthAttachment->Init(depthWidth, depthHeight, GetContext()->GetDepthFormat(),
+				vk::ImageUsageFlagBits::eDepthStencilAttachment
+					| (depthSampled ? vk::ImageUsageFlagBits::eSampled : vk::ImageUsageFlagBits::eTransientAttachment),
 				"RTT DEPTH ATTACHMENT");
 	}
 	vk::Image colorImage;
@@ -512,8 +526,31 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 	framebuffers[GetCurrentImage()] = device.createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(),
 			rttPipelineManager->GetRenderPass(), imageViews, width, height, 1));
 
+	vk::RenderPass renderPass = rttPipelineManager->GetRenderPass();
+	ssaoPending = false;
+	if (depthSampled)
+	{
+		// SSAO: first half of the split render pass, same color layouts and final dependencies as the RTT one
+		if (!ssaoRenderPasses.before || ssaoRenderToTextureBuffer != config::RenderToTextureBuffer)
+		{
+			ssaoRenderToTextureBuffer = config::RenderToTextureBuffer;
+			std::vector<vk::SubpassDependency> finalDeps {
+				ssaoRenderToTextureBuffer
+					? vk::SubpassDependency(0, vk::SubpassExternal,
+						vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eHost,
+						vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eHostRead)
+					: vk::SubpassDependency(0, vk::SubpassExternal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eFragmentShader,
+						vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead)
+			};
+			ssaoRenderPasses = VulkanSSAO::makeSplitRenderPasses(vk::AttachmentLoadOp::eClear, vk::ImageLayout::eColorAttachmentOptimal,
+					ssaoRenderToTextureBuffer ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eShaderReadOnlyOptimal, finalDeps);
+		}
+		renderPass = *ssaoRenderPasses.before;
+		ssaoPending = true;
+		rttColorView = colorImageView;
+	}
 	const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
-	commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(rttPipelineManager->GetRenderPass(),	*framebuffers[GetCurrentImage()],
+	commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(renderPass, *framebuffers[GetCurrentImage()],
 			vk::Rect2D( { 0, 0 }, { width, height }), clear_colors), vk::SubpassContents::eInline);
 	commandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)width, (float)height, 1.0f, 0.0f));
 	Rect scissor = matrices.getBaseScissor();
@@ -524,8 +561,21 @@ vk::CommandBuffer TextureDrawer::BeginRenderPass()
 	return commandBuffer;
 }
 
+bool TextureDrawer::SplitForSSAO()
+{
+	if (!ssaoPending || !config::SSAO)
+		return false;
+	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], rttColorView,
+			depthAttachment->GetImageView(), vk::Extent2D(width, height));
+	return true;
+}
+
 void TextureDrawer::EndRenderPass()
 {
+	if (ssaoPending)
+		// The second half sets the final layouts
+		resumeAfterSSAO(false, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], rttColorView,
+				depthAttachment->GetImageView(), vk::Extent2D(width, height));
 	currentCommandBuffer.endRenderPass();
 
 	u32 fbw = rendContext->framebufferWidth;
@@ -598,8 +648,11 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
 	{
 		depthAttachment = std::make_unique<FramebufferAttachment>(
 				GetContext()->GetPhysicalDevice(), GetContext()->GetDevice());
+		// SSAO samples the depth buffer
+		depthSampled = config::SSAO;
 		depthAttachment->Init(viewport.width, viewport.height, GetContext()->GetDepthFormat(),
-				vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eTransientAttachment,
+				vk::ImageUsageFlagBits::eDepthStencilAttachment
+					| (depthSampled ? vk::ImageUsageFlagBits::eSampled : vk::ImageUsageFlagBits::eTransientAttachment),
 				"DEPTH ATTACHMENT");
 	}
 
@@ -640,6 +693,16 @@ void ScreenDrawer::Init(SamplerManager *samplerManager, ShaderManager *shaderMan
 				attachmentDescriptions,
 				subpass,
 				dependency));
+	}
+	if (depthSampled && !ssaoRenderPasses.before)
+	{
+		const vk::ImageLayout colorLayout = config::EmulateFramebuffer ? vk::ImageLayout::eTransferSrcOptimal : vk::ImageLayout::eShaderReadOnlyOptimal;
+		std::vector<vk::SubpassDependency> finalDeps {
+			vk::SubpassDependency(0, vk::SubpassExternal, vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eFragmentShader,
+				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead, vk::DependencyFlagBits::eByRegion)
+		};
+		ssaoRenderPasses = VulkanSSAO::makeSplitRenderPasses(vk::AttachmentLoadOp::eLoad, colorLayout, colorLayout, finalDeps);
+		ssaoClearRenderPass = VulkanSSAO::makeBeforeRenderPass(vk::AttachmentLoadOp::eClear, colorLayout);
 	}
 	size_t size = GetSwapChainSize();
 	if (colorAttachments.size() > size)
@@ -699,8 +762,12 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
 			transitionNeeded[GetCurrentImage()] = false;
 		}
 
-		vk::RenderPass renderPass = clearNeeded[GetCurrentImage()] || rendContext->clearFramebuffer ? *renderPassClear : *renderPassLoad;
+		const bool clear = clearNeeded[GetCurrentImage()] || rendContext->clearFramebuffer;
+		vk::RenderPass renderPass = clear ? *renderPassClear : *renderPassLoad;
 		clearNeeded[GetCurrentImage()] = false;
+		ssaoPending = depthSampled && config::SSAO;
+		if (ssaoPending)
+			renderPass = clear ? *ssaoClearRenderPass : *ssaoRenderPasses.before;
 		const std::array<vk::ClearValue, 2> clear_colors = { vk::ClearColorValue(std::array<float, 4> { 0.f, 0.f, 0.f, 1.f }), vk::ClearDepthStencilValue { 0.f, 0 } };
 		commandBuffer.beginRenderPass(vk::RenderPassBeginInfo(renderPass, *framebuffers[GetCurrentImage()],
 				vk::Rect2D( { 0, 0 }, viewport), clear_colors), vk::SubpassContents::eInline);
@@ -717,10 +784,23 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
 	return currentCommandBuffer;
 }
 
+bool ScreenDrawer::SplitForSSAO()
+{
+	if (!ssaoPending)
+		return false;
+	resumeAfterSSAO(true, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], colorAttachments[GetCurrentImage()]->GetImageView(),
+			depthAttachment->GetImageView(), viewport);
+	return true;
+}
+
 void ScreenDrawer::EndRenderPass()
 {
 	if (!renderPassStarted)
 		return;
+	if (ssaoPending)
+		// The second half sets the final layouts
+		resumeAfterSSAO(false, *ssaoRenderPasses.after, *framebuffers[GetCurrentImage()], colorAttachments[GetCurrentImage()]->GetImageView(),
+				depthAttachment->GetImageView(), viewport);
 	currentCommandBuffer.endRenderPass();
 	if (emulateFramebuffer)
 	{

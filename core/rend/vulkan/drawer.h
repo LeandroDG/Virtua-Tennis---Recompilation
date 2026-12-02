@@ -23,6 +23,7 @@
 #include "vulkan.h"
 #include "buffer.h"
 #include "commandpool.h"
+#include "ssao.h"
 #include "pipeline.h"
 #include "shaders.h"
 #include "texture.h"
@@ -224,6 +225,7 @@ public:
 	{
 		descriptorSets.term();
 		mainBuffers.clear();
+		ssao.term();
 	}
 
 	bool Draw(const Texture *fogTexture, const Texture *paletteTexture);
@@ -256,9 +258,27 @@ protected:
 
 	int GetCurrentImage() const { return imageIndex; }
 
+	// SSAO: the render pass is begun as the first half of a split one (see VulkanSSAO) and
+	// SplitForSSAO() continues with the second half after the opaque geometry
+	virtual bool SplitForSSAO() { return false; }
+	void resumeAfterSSAO(bool applyAO, vk::RenderPass after, vk::Framebuffer framebuffer, vk::ImageView colorView,
+			vk::ImageView depthView, const vk::Extent2D& extent)
+	{
+		ssaoPending = false;
+		currentCommandBuffer.endRenderPass();
+		if (applyAO)
+			ssao.apply(currentCommandBuffer, colorView, depthView, extent, commandPool);
+		currentCommandBuffer.beginRenderPass(vk::RenderPassBeginInfo(after, framebuffer, vk::Rect2D({ 0, 0 }, extent)), vk::SubpassContents::eInline);
+		currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)extent.width, (float)extent.height, 1.0f, 0.0f));
+		currentCommandBuffer.setScissor(0, baseScissor);
+		currentScissor = vk::Rect2D();
+	}
+
 	vk::CommandBuffer currentCommandBuffer;
 	SamplerManager *samplerManager = nullptr;
 	bool renderPassStarted = false;
+	VulkanSSAO ssao;
+	bool ssaoPending = false;
 
 private:
 	void SortTriangles();
@@ -298,6 +318,8 @@ public:
 		screenPipelineManager.reset();
 		renderPassLoad.reset();
 		renderPassClear.reset();
+		ssaoRenderPasses = {};
+		ssaoClearRenderPass.reset();
 		framebuffers.clear();
 		colorAttachments.clear();
 		depthAttachment.reset();
@@ -323,12 +345,15 @@ public:
 protected:
 	vk::CommandBuffer BeginRenderPass() override;
 	u32 GetSwapChainSize() override { return 2; }
+	bool SplitForSSAO() override;
 
 private:
 	std::unique_ptr<PipelineManager> screenPipelineManager;
 
 	vk::UniqueRenderPass renderPassLoad;
 	vk::UniqueRenderPass renderPassClear;
+	VulkanSSAO::SplitRenderPasses ssaoRenderPasses;	// "before" loads the color
+	vk::UniqueRenderPass ssaoClearRenderPass;		// "before" that clears the color
 	std::vector<vk::UniqueFramebuffer> framebuffers;
 	std::vector<std::unique_ptr<FramebufferAttachment>> colorAttachments;
 	std::unique_ptr<FramebufferAttachment> depthAttachment;
@@ -339,6 +364,7 @@ private:
 	bool frameRendered = false;
 	float aspectRatio = 0.f;
 	bool emulateFramebuffer = false;
+	bool depthSampled = false;
 };
 
 class TextureDrawer : public Drawer
@@ -349,6 +375,7 @@ public:
 	void Term()
 	{
 		rttPipelineManager.reset();
+		ssaoRenderPasses = {};
 		framebuffers.clear();
 		colorAttachment.reset();
 		depthAttachment.reset();
@@ -359,6 +386,7 @@ public:
 
 protected:
 	vk::CommandBuffer BeginRenderPass() override;
+	bool SplitForSSAO() override;
 
 private:
 	u32 width = 0;
@@ -371,4 +399,8 @@ private:
 	std::unique_ptr<FramebufferAttachment> colorAttachment;
 	std::unique_ptr<FramebufferAttachment> depthAttachment;
 	TextureCache *textureCache = nullptr;
+	bool depthSampled = false;
+	VulkanSSAO::SplitRenderPasses ssaoRenderPasses;
+	bool ssaoRenderToTextureBuffer = false;
+	vk::ImageView rttColorView;
 };

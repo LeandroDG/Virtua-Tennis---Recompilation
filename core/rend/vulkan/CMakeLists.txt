@@ -26,6 +26,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         quad.h
         shaders.cpp
         shaders.h
+        ssao.cpp
+        ssao.h
         texture.cpp
         texture.h
         utils.h

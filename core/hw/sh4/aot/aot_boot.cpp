@@ -128,12 +128,14 @@ std::string aot_boot_snapshot_path(const std::string& game, int region)
 // Every 3D camera of both games is set up from a literal pool holding the far plane (3000, or 300
 // for the player-select cameras), the near plane (0.3) and the aspect ratio 4/3, in various
 // orders (e.g. the VT2 match camera at 0x0C026ED8, plus replay,
-// attract, close-up and menu cameras). Replacing the aspect with 16/9 makes the game project and
-// cull a Hor+ 16:9 view itself (net, crowd and players stay visible at the sides); the renderer
-// then stretches the 4:3 frame to 16:9 and the 2D parts (HUD, menus) are squeezed back to 4:3.
+// attract, close-up and menu cameras). Replacing the aspect with the one of the window or screen
+// (16:9, 16:10, ultrawide...) makes the game project and cull a Hor+ view of that shape itself
+// (net, crowd and players stay visible at the sides); the renderer then stretches the 4:3 frame to
+// it and the 2D parts (HUD, menus) are squeezed back to 4:3.
 // The program area is rescanned every few frames so that pools that are (re)written later are
-// patched too.
+// patched too, and so that the view follows window resizes.
 //   VNBA_WS_MODE=stretch|off   (product: Settings -> Video -> Widescreen mode)
+//   VNBA_WS_ASPECT=<w/h>       force the native aspect instead of the window's (e.g. 2.333)
 bool aot_ws_active;
 static int wsGameMode = -1;	// widescreen mode of the running game, -1: no game
 static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp);
@@ -172,6 +174,49 @@ bool vnba_native_widescreen()
 	return wsMode() == 1;
 }
 
+// Native widescreen shape, as the horizontal stretch of the 4:3 frame in percent (133: 16:9).
+// The camera aspect is derived from it (4/3 x stretch) so that projection and display match.
+static int wsStretch = 133;
+static u32 wsAspectBits;	// the aspect value written into the camera pools
+
+static int wsTargetStretch()
+{
+	float aspect;
+	static const float forced = getenv("VNBA_WS_ASPECT") ? (float)atof(getenv("VNBA_WS_ASPECT")) : 0.f;
+	if (forced > 0.f)
+		aspect = forced;
+	else if (settings.display.width >= 64 && settings.display.height >= 64)
+		aspect = (float)settings.display.width / settings.display.height;
+	else
+		return wsStretch;	// no usable size (e.g. minimized window): keep the current shape
+	// from 4:3 (nothing to widen) to 32:9 (super ultrawide)
+	aspect = std::clamp(aspect, 4.f / 3.f, 32.f / 9.f);
+	return (int)std::lround(aspect * 75.f);	// aspect / (4/3) * 100
+}
+
+static u32 wsAspectFor(int stretch)
+{
+	const float aspect = 4.f / 3.f * stretch / 100.f;
+	u32 bits;
+	memcpy(&bits, &aspect, 4);
+	return bits;
+}
+
+// An aspect value of a camera pool: the original 4/3, or one written by this code for any window
+// shape (savestates keep the value of the shape they were made with), or the fixed 16/9 of older
+// builds.
+static bool wsIsCameraAspect(u32 bits)
+{
+	if ((bits & 0xFFFFFFF0) == 0x3FAAAAA0)	// ~4/3
+		return true;
+	float f;
+	memcpy(&f, &bits, 4);
+	if (!(f > 1.3f && f < 3.6f))
+		return false;
+	constexpr u32 OLD_16_9 = 0x3FE38E39;
+	return bits == OLD_16_9 || bits == wsAspectFor((int)std::lround(f * 75.f));
+}
+
 // Game closed: the next one decides its mode again
 void aot_ws_unload()
 {
@@ -184,15 +229,23 @@ void aot_ws_unload()
 		vnba_poly_hook = nullptr;
 }
 
-void aot_ws_tick()
+void aot_ws_apply_overrides();
+
+static void wsTick(bool force)
 {
 	static u32 n;
-	if ((n++ & 0x3FFF) != 0)	// ~ every 2 frames
+	if ((n++ & 0x3FFF) != 0 && !force)	// ~ every 2 frames
 		return;
 	constexpr u32 FAR_3000 = 0x453B8000, FAR_300 = 0x43960000;
-	static const float WIDE = getenv("VNBA_WS_ASPECT") ? (float)atof(getenv("VNBA_WS_ASPECT")) : 16.f / 9.f;
-	u32 wide;
-	memcpy(&wide, &WIDE, 4);
+	// follow the window (resize, full screen)
+	const int stretch = wsTargetStretch();
+	if (stretch != wsStretch || wsAspectBits == 0)
+	{
+		wsStretch = stretch;
+		aot_ws_apply_overrides();
+	}
+	const u32 wide = wsAspectFor(wsStretch);
+	wsAspectBits = wide;
 	const AotGameInfo& g = aot_game_info();
 	if (!g.valid)
 		return;
@@ -201,7 +254,7 @@ void aot_ws_tick()
 	for (u32 a = start; a + 12 < end; a += 4)
 	{
 		const u32 *w = (const u32 *)&mem_b[(a - 8) & RAM_MASK];
-		if ((w[2] & 0xFFFFFFF0) != 0x3FAAAAA0)	// ~4/3
+		if (w[2] == wide || !wsIsCameraAspect(w[2]))
 			continue;
 		bool camera = false;
 		for (int k = -1; k <= 5 && !camera; k++)
@@ -211,6 +264,11 @@ void aot_ws_tick()
 			continue;
 		addrspace::write32(a, wide);	// through the bus: write protection re-verifies the page
 	}
+}
+
+void aot_ws_tick()
+{
+	wsTick(false);
 }
 
 extern u32 aot_hook_pc, aot_hook_pc2;
@@ -226,7 +284,12 @@ void aot_ws_apply_overrides()
 	// config::Widescreen is Flycast's generic widescreen: only in that mode
 	config::Widescreen.override(wsGameMode == 2);
 	if (aot_ws_active)
-		config::ScreenStretching.override(133);	// native: 4:3 frame -> 16:9 display
+	{
+		config::ScreenStretching.override(wsStretch);	// native: 4:3 frame -> the window's shape
+		extern float vnba_sprite_squeeze;
+		if (getenv("VNBA_HUD_STRETCH") == nullptr)
+			vnba_sprite_squeeze = 100.f / wsStretch;	// 2D back to 4:3
+	}
 }
 
 static void applyGamePatches()
@@ -235,6 +298,8 @@ static void applyGamePatches()
 	extern bool vnba_sprite_fill_edges, vnba_sprite_keep_fullscreen;
 	wsGameMode = wsMode();
 	aot_ws_active = wsGameMode == 1;
+	wsStretch = wsTargetStretch();
+	wsAspectBits = 0;
 	aot_ws_apply_overrides();
 	if (!aot_ws_active)
 	{
@@ -243,14 +308,15 @@ static void applyGamePatches()
 			vnba_poly_hook = nullptr;
 		return;
 	}
-	vnba_sprite_squeeze = getenv("VNBA_HUD_STRETCH") ? 1.f : 0.75f;
+	if (getenv("VNBA_HUD_STRETCH") != nullptr)
+		vnba_sprite_squeeze = 1.f;
 	vnba_sprite_fill_edges = getenv("VNBA_2D_NOFILL") == nullptr;
 	vnba_sprite_keep_z = 0.f;
 	vnba_sprite_keep_fullscreen = true;
 	if (getenv("VNBA_HUD_STRETCH") == nullptr)
 		vnba_poly_hook = wsPolyHook;
-	aot_ws_tick();
-	NOTICE_LOG(BOOT, "Native widescreen (16:9 cameras, 4:3 HUD)");
+	wsTick(true);
+	NOTICE_LOG(BOOT, "Native widescreen (%d%% wide cameras, 4:3 HUD)", wsStretch);
 }
 
 static bool writeSnapshot(const std::string& file)

@@ -156,11 +156,11 @@ int aot_ws_mode()
 #endif
 
 // Read each time a game starts (applyGamePatches). 0 off, 1 native, 2 Flycast's generic
-// widescreen, -1 leave config::Widescreen alone (non-product builds)
+// widescreen, -1 leave config::Widescreen alone (non-product builds, VNBA_WS_MODE=off)
 static int wsMode()
 {
 	if (const char *e = getenv("VNBA_WS_MODE"))
-		return strcmp(e, "stretch") == 0 ? 1 : 0;
+		return strcmp(e, "stretch") == 0 ? 1 : -1;	// "off": leave config::Widescreen as configured
 #ifdef VNBA_PRODUCT
 	return aot_ws_mode();
 #else
@@ -195,6 +195,11 @@ void aot_ws_unload()
 {
 	aot_ws_active = false;
 	wsGameMode = -1;
+	// no 4:3 squeeze of the 2D layer until the next game decides (BIOS boot frames)
+	extern float vnba_sprite_squeeze;
+	vnba_sprite_squeeze = 1.f;
+	if (vnba_poly_hook == wsPolyHook)
+		vnba_poly_hook = nullptr;
 }
 
 void aot_ws_apply_overrides();

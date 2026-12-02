@@ -447,7 +447,7 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	}
 	// Flat polygons are 2D: the HUD (constant depth >= 1) and the menus (player select: frames,
-	// boxes and panels at ~0.0025). The 3D scene never produces polygons of constant depth.
+	// boxes and panels at ~0.0025). 3D planes facing the camera can be flat too: see below.
 	if (minx <= 1.f && maxx >= 639.f)
 		return;	// full-screen 2D layer (fade)
 	// Fix 1 - stray triangles and holes in faces (VT2 replay face close-ups, VT1 player select):
@@ -455,6 +455,13 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 	// the 1e-4 tolerance alone they were squeezed and moved out of place. Only exactly constant
 	// depth counts as 2D.
 	if (!exactDepth)
+		return;
+	// Fix 2 - VT2 intro player cards jumping sideways: they (and the decorations behind them) are
+	// 3D planes facing the camera whose depths are exactly equal in some frames and 1 ulp apart in
+	// others, so fix 1 alone squeezed them every other frame. The 2D art is point sampled (checked
+	// on the HUD, menus, player select and matches of both games); a flat polygon with a
+	// bilinear-filtered texture is 3D and is never squeezed.
+	if (pp->pcw.Texture && pp->tsp.FilterMode != 0)
 		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;

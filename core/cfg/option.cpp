@@ -117,7 +117,7 @@ Option<int> SkipFrame("ta.skip");
 Option<int> MaxThreads("pvr.MaxThreads", 3);
 Option<int> AutoSkipFrame("pvr.AutoSkipFrame", 0);
 #ifdef VNBA_PRODUCT
-Option<int> RenderResolution("rend.Resolution", 960);
+Option<int> RenderResolution("rend.Resolution", DefaultRenderResolution);
 Option<int> OutputHeight("rend.OutputHeight", 0);
 Option<int> Supersampling("rend.Supersampling", 0);
 #else
@@ -320,9 +320,18 @@ void applySupersampling()
 	const int outHeight = outputPictureHeight();
 	if (outHeight <= 0 || RenderResolution.isReadOnly())
 		return;
+	if (IntegerScale)
+		// an integer multiple can't fit a supersampled frame: runtime only, the saved value is kept
+		IntegerScale.override(false);
 	if (Supersampling == 0)
 	{
-		// config saved before this option existed: keep the closest factor to the old resolution
+		// Not set yet. A config saved before this option existed keeps the factor closest to its
+		// old resolution; a new one (default resolution) starts at 1x.
+		if (RenderResolution == DefaultRenderResolution)
+		{
+			Supersampling = 100;
+			return applySupersampling();
+		}
 		const float ratio = (float)RenderResolution / outHeight * 100.f;
 		int best = SupersamplingFactors[0];
 		for (int f : SupersamplingFactors)

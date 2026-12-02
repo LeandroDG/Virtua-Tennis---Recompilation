@@ -188,7 +188,7 @@ void gui_settings_video()
 			ImGui::SameLine(0, innerSpacing * 3.0f + ImGui::GetFrameHeight() * 2.0f);
 			ImGui::Text("%s", T("Output Resolution"));
 			ImGui::SameLine();
-			ShowHelpMarker(T("Resolution the game is displayed at. Window / Screen uses the size of the game picture in the window or the full screen."));
+			ShowHelpMarker(T("Resolution the supersampling factor applies to. Window / Screen uses the size of the game picture in the window or the full screen; the picture is always scaled to fit the window."));
 
 			const auto& factors = config::SupersamplingFactors;
 			const std::array<const char *, std::size(factors)> factorLabels{ "1x", "1.5x", "2x", "3x", "4x" };
@@ -219,7 +219,7 @@ void gui_settings_video()
 			ImGui::SameLine(0, innerSpacing);
 			ImGui::Text("%s", T("Supersampling"));
 			ImGui::SameLine();
-			ShowHelpMarker(T("Renders the game at a multiple of the output resolution and scales it down: high-quality antialiasing without losing sharpness. Higher factors are more demanding on the GPU."));
+			ShowHelpMarker(T("Renders the game at a multiple of the output resolution and scales it down to the screen: smoother edges without losing sharpness. Each step costs much more GPU (4x renders 16 times the pixels)."));
 		}
 		config::applySupersampling();
 		bool clamped = false;
@@ -277,7 +277,9 @@ void gui_settings_video()
         ImGui::SameLine();
         ShowHelpMarker(T("Internal render resolution. Higher is better, but more demanding on the GPU. Values higher than your display resolution (but no more than double your display resolution) can be used for supersampling, which provides high-quality antialiasing without reducing sharpness."));
 #endif
+#ifndef VNBA_PRODUCT	// can't fit a supersampled frame
 		OptionCheckbox(T("Integer Scaling"), config::IntegerScale, T("Scales the output by the maximum integer multiple allowed by the display resolution."));
+#endif
 		OptionCheckbox(T("Linear Interpolation"), config::LinearInterpolation, T("Scales the output with linear interpolation. Will use nearest neighbor interpolation otherwise. Disable with integer scaling."));
 #ifndef TARGET_IPHONE
     	OptionCheckbox(T("VSync"), config::VSync, T("Synchronizes the frame rate with the screen refresh rate. Recommended"));

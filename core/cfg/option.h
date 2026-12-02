@@ -471,6 +471,7 @@ extern Option<int> RenderResolution;
 extern Option<int> OutputHeight;		// 0: window/screen size
 extern Option<int> Supersampling;		// percent (100, 150, 200, 300, 400). 0: not set yet (migrate RenderResolution)
 constexpr int SupersamplingFactors[] { 100, 150, 200, 300, 400 };
+constexpr int DefaultRenderResolution = 960;
 float displayAspect();
 int internalWidth(int height);
 int windowPictureHeight();

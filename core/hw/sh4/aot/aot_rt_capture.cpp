@@ -56,10 +56,27 @@ struct GameAddresses
 	u32 netTsp, netTcw;
 	// its tape (white band along the top): opaque, TSP and TCW
 	u32 tapeTsp, tapeTcw;
+	// the current court (u32, 0: none known)
+	u32 courtId;
 };
 constexpr GameAddresses Games[] {
-	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700, 0x9400225b, 0xd0101d5c, 0x2008a45b, 0xc8101f08 },
-	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338, 0x9400225b, 0xd011d800, 0x2008a45b, 0xc81d1e00 },
+	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700, 0x9400225b, 0xd0101d5c, 0x2008a45b, 0xc8101f08, 0x0C172FB4 },
+	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338, 0x9400225b, 0xd011d800, 0x2008a45b, 0xc81d1e00, 0 },
+};
+// Floodlit courts: four light towers at the corners, (+-x, +-y, height) in the court's frame
+// (view-space units, ~10 per metre). Fitted to the game's own baked shadows (four per player,
+// their directions and lengths: median direction error 2.5 deg over 74 shadows of a rally).
+// Virtua Tennis 2 courts: 0 clay, 1 hard, 2 hard (OPEL), 3 grass, 4 the final, on a Tokyo rooftop
+// at night.
+struct FloodlitCourt
+{
+	const char *game;
+	u32 court;
+	float x, y, height;
+	float share;	// of the ground's light, per tower
+};
+constexpr FloodlitCourt FloodlitCourts[] {
+	{ "vtenis2c", 4, 152.f, 175.f, 165.f, 0.25f },
 };
 // First 32 bytes of both wrappers (position-independent code, identical in both games)
 constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60, 0x22, 0x4F, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
@@ -202,6 +219,26 @@ void updateCamera(const Sh4Context *ctx)
 	live.ambient = guestFloat(gameAddr->lightDir - 8);
 	for (int k = 0; k < 3; k++)
 		live.lightColor[k] = guestFloat(gameAddr->lightDir + 0x30 + k * 4);
+	live.floodlights = 0;
+	static const bool floodOff = getenv("VNBA_RT_FLOOD") != nullptr && atoi(getenv("VNBA_RT_FLOOD")) == 0;
+	if (gameAddr->courtId != 0 && !floodOff)
+	{
+		u32 court;
+		memcpy(&court, &mem_b[gameAddr->courtId & RAM_MASK], sizeof(court));
+		for (const FloodlitCourt& f : FloodlitCourts)
+			if (f.court == court && strcmp(f.game, gameAddr->game) == 0)
+			{
+				static const float share = getenv("VNBA_RT_FLOOD_SHARE") ? (float)atof(getenv("VNBA_RT_FLOOD_SHARE")) : -1.f;
+				for (int i = 0; i < 4; i++)
+				{
+					live.flood[i][0] = (i & 1) ? -f.x : f.x;
+					live.flood[i][1] = (i & 2) ? -f.y : f.y;
+					live.flood[i][2] = f.height;
+					live.flood[i][3] = share >= 0.f ? share : f.share;
+				}
+				live.floodlights = 4;
+			}
+	}
 	live.valid = true;
 	liveCaptured = true;
 }
@@ -218,9 +255,15 @@ struct PolySignature
 	u32 tcw = 0;			// 0: any texture
 	bool darkPacked = false;	// packed colours (PCW col type 0) that are dark only
 	bool dark = false;			// dark vertex colours only (any colour type)
+	// small strips (under ~25 cm) are kept: the ball's shadow, a dark disc right under it. The
+	// ball is too small for the ray-traced shadows (smaller than their pixels), and the disc
+	// shows where the ball is.
+	bool keepSmall = false;
 };
 std::vector<PolySignature> dropSignatures;
 bool dropBakedShadows = false;
+// the camera of the list being parsed (render thread)
+RtCamera dropCamera;
 bool requireUserClip = false;
 void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 
@@ -246,6 +289,22 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 				for (u32 i = 0; i < count; i++)
 					sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
 				if (sum >= 64 * 3 * count)
+					return;
+			}
+			if (sig.keepSmall && dropCamera.valid && count > 0)
+			{
+				// size in view space: screen extent * w / focal length
+				float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y, z = 0.f;
+				for (u32 i = 0; i < count; i++)
+				{
+					x0 = std::min(x0, v[i].x);
+					x1 = std::max(x1, v[i].x);
+					y0 = std::min(y0, v[i].y);
+					y1 = std::max(y1, v[i].y);
+					z = std::max(z, v[i].z);
+				}
+				const float w = z > 0.f ? 1.f / z : 0.f;
+				if (std::max((x1 - x0) / dropCamera.fx, (y1 - y0) / dropCamera.fy) * w < 2.5f)
 					return;
 			}
 			if (sig.dark)
@@ -282,11 +341,12 @@ void parseSignatures(const char *list)
 void aot_rt_frame(bool rayTracing, const void *key)
 {
 	// Virtua Tennis 2: star shadows of the chairs, umpire chair and ball boys, net and ball boy
-	// shadows (that blending is also used by logos and light glows), player shadows
+	// shadows (that blending is also used by logos and light glows), player shadows; the ball's
+	// shadow (same blendings as the ball boys', small) is kept
 	static const std::vector<PolySignature> vt2Shadows {
 		{ 0x941324e4 },
 		{ 0x941804c0, 0, true },
-		{ 0x38080440 }, { 0x6c1804c0 }, { 0x381804c0 },
+		{ 0x38080440 }, { 0x6c1804c0, 0, false, false, true }, { 0x381804c0, 0, false, false, true },
 	};
 	// Virtua Tennis: player shadows; projected shadows of the net posts, umpire chair, chairs and
 	// ball boys (black textured polygons on the ground; the same blendings with bright colours are
@@ -318,6 +378,7 @@ void aot_rt_frame(bool rayTracing, const void *key)
 	}
 	// (not when the game has no directional light: ray tracing draws no shadows then, keep its own)
 	const RtCamera cam = aot_rt_camera(key);
+	dropCamera = cam;
 	dropBakedShadows = (rayTracing ? cam.valid && cam.ambient < 0.99f : envList != nullptr) && !dropSignatures.empty();
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)

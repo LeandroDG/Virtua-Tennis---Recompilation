@@ -28,6 +28,13 @@ struct RtCamera
 	// colour. ambient 1 means no directional light.
 	float ambient = 1.f;
 	float lightColor[3] { 1.f, 1.f, 1.f };
+	// Floodlit stages (night courts): the game bakes one shadow per floodlight. Their positions in
+	// the court's frame (x across the court along the net, y along the court from the net, z up,
+	// in view-space units: ~10 per metre), placed symmetrically (+-x, +-y), and w = the share of
+	// the ground's light each one gives (how dark one of its shadows is). 0 lights: the game's
+	// directional light only.
+	u32 floodlights = 0;
+	float flood[4][4] {};
 	// world up direction in the same view space
 	float up[3] {};
 	bool upValid = false;

@@ -48,6 +48,9 @@ layout (set = 0, binding = 4) uniform sampler2D colorTex;
 // the net: texture coordinates of its triangles (3 per triangle, geometry 1) and its texture
 layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
 layout (set = 0, binding = 6) uniform sampler2D netTex;
+// Floodlights (night courts): info = (count, shadow rays per light, 1: they also shade players and
+// objects, light radius), pos = view-space position and w = share of the ground's light
+layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; };
 
 layout (push_constant) uniform pushBlock
 {
@@ -137,6 +140,29 @@ float netTransmission(vec3 origin, vec3 L, float tMax, float footprint, out bool
 }
 
 #if BLUR_PASS == 0
+// Fraction of rays blocked by opaque casters, the rays spread over a cone around L (the pattern
+// rotated by rot)
+float blockedFraction(vec3 origin, vec3 L, float coneRadius, float tMin, float tMax, int rays, float rot)
+{
+	vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
+	vec3 t2 = cross(L, t1);
+	float blocked = 0.0;
+	for (int i = 0; i < rays; i++)
+	{
+		float r = coneRadius * sqrt((float(i) + 0.5) / float(rays));
+		float a = rot + float(i) * 2.3999632;
+		vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
+		// opaque casters (the net, not opaque, is left out)
+		rayQueryEXT rq;
+		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, origin, tMin, dir, tMax);
+		while (rayQueryProceedEXT(rq))
+			;
+		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+			blocked += 1.0;
+	}
+	return blocked / float(rays);
+}
+
 // Closest hit distance along a ray, or -1
 float traceClosest(vec3 origin, vec3 dir, float tMax)
 {
@@ -236,49 +262,74 @@ void main()
 	vec3 L = normalize(pc.light.xyz);
 	float ndl = dot(n, L);
 	// (not on flat billboards facing the camera, like the photos behind the player cards)
-	float receiver = max(horizontal, pc.light.w * (1.0 - smoothstep(0.998, 0.9995, abs(n.z))));
+	float upright = pc.light.w * (1.0 - smoothstep(0.998, 0.9995, abs(n.z)));
+	float receiver = max(horizontal, upright);
+	// Players and objects: close hits are skipped, their low-poly faces near the light's grazing
+	// angle would show their facets
+	const float tMin = mix(0.8, 0.02, horizontal);
+	// Rays leave the ground from just above it (towards the light, they can't hit it again):
+	// a larger gap would detach the shadows from the feet
+	vec3 shadowOrigin = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
+	// Floodlit courts: one shadow per floodlight instead of the sun's. Each light's shadow takes
+	// away its share of the light (the game's own shadows there: one per light, about as dark each).
+	// The net's shadows are traced here too (soft, at this resolution).
+	const int floodlights = int(lightInfo.x);
+	if (floodlights > 0)
+	{
+		const bool bodies = lightInfo.z > 0.5;
+		const float floodReceiver = bodies ? receiver : horizontal;
+		// the sun (the game's light) then only shades players and objects, or nothing
+		receiver = bodies ? 0.0 : upright * (1.0 - horizontal);
+		if (floodReceiver > 0.0 && pc.misc.z < 0.99)
+		{
+			const int rays = int(lightInfo.y);
+			// view-space size of a pixel here: the net's holes average out
+			const float footprint = w * pc.pixToPvrX.x * pc.misc.x / pc.proj.x;
+			float lost = 0.0;
+			for (int k = 0; k < floodlights; k++)
+			{
+				vec3 toLight = lightPos[k].xyz - shadowOrigin;
+				float dist = length(toLight);
+				vec3 Lk = toLight / dist;
+				float ndlk = dot(n, Lk);
+				if (ndlk <= 0.02)
+					continue;
+				float coneRadius = mix(0.05, lightInfo.w / dist, horizontal);
+				float tMax = min(mix(15.0, pc.misc.w, horizontal), dist);
+				float blocked = blockedFraction(shadowOrigin, Lk, coneRadius, tMin, tMax, rays, rot + float(k) * 1.618);
+				bool netHit;
+				float through = netTransmission(shadowOrigin, Lk, tMax, footprint, netHit);
+				blocked = 1.0 - (1.0 - blocked) * through;
+				float fade = mix(smoothstep(0.05, 0.35, ndlk), 1.0, horizontal);
+				lost += lightPos[k].w * blocked * fade;
+			}
+			mul *= 1.0 - floodReceiver * min(lost, 0.9);
+		}
+	}
 	if (ndl > 0.02 && receiver > 0.0 && pc.misc.z < 0.99)
 	{
 		float shadowed = pc.misc.z / min(1.0, pc.misc.z + ndl);
 		// Soft shadows: rays spread over a cone the size of a light source (~0.7 deg), the pattern
-		// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions
-		vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
-		vec3 t2 = cross(L, t1);
-		const int RAYS = 4;
-		// Players and objects: a wider cone (softer shadow), and close hits are skipped: their
-		// low-poly faces near the light's grazing angle would show their facets
+		// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions.
+		// Players and objects: a wider cone (softer shadow).
 		const float coneRadius = mix(0.05, 0.012, horizontal);
-		const float tMin = mix(0.8, 0.02, horizontal);
 		// On non-horizontal surfaces only close occluders count (an arm or a racket on the body,
 		// ~1.5 m): backdrops (e.g. the photos behind the player cards) would show far shadows
 		float tMax = mix(15.0, pc.misc.w, horizontal);
-		// Rays leave the ground from just above it (towards the light, they can't hit it again):
-		// a larger gap would detach the shadows from the feet
-		vec3 shadowOrigin = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
-		float blocked = 0.0;
-		for (int i = 0; i < RAYS; i++)
-		{
-			float r = coneRadius * sqrt((float(i) + 0.5) / float(RAYS));
-			float a = rot + float(i) * 2.3999632;
-			vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
-			// opaque casters (the net, not opaque, is left out)
-			rayQueryEXT rq;
-			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, shadowOrigin, tMin, dir, tMax);
-			while (rayQueryProceedEXT(rq))
-				;
-			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
-				blocked += 1.0;
-		}
+		float blocked = blockedFraction(shadowOrigin, L, coneRadius, tMin, tMax, 4, rot);
 		// (fading out towards the game's own terminator, where the faces' normals vary the most)
 		float fade = mix(smoothstep(0.05, 0.35, ndl), 1.0, horizontal);
-		mul *= 1.0 - (1.0 - shadowed) * receiver * fade * blocked / float(RAYS);
+		mul *= 1.0 - (1.0 - shadowed) * receiver * fade * blocked;
 
 		// The net: traced again by pass 2 at full resolution where this ray crossed it (its mesh is
 		// finer than these pixels). Alpha: the shadow's strength there, 0 elsewhere.
-		bool netHit;
-		netTransmission(shadowOrigin, L, tMax, 1.0, netHit);
-		if (netHit)
-			netStrength = max((1.0 - shadowed) * receiver, 0.004);
+		if (floodlights == 0)
+		{
+			bool netHit;
+			netTransmission(shadowOrigin, L, tMax, 1.0, netHit);
+			if (netHit)
+				netStrength = max((1.0 - shadowed) * receiver, 0.004);
+		}
 	}
 
 	// Ambient occlusion and one bounce of light: cosine-weighted rays over the hemisphere. Close
@@ -336,7 +387,7 @@ void main()
 
 	// Where the net's shadow falls on the court: from the court point behind this pixel along the
 	// view ray, whatever this pixel shows (next to the net's base it mostly shows the net itself)
-	if (pc.ground.z > 0.0 && pc.misc.z < 0.99 && dot(P, pc.up.xyz) < 0.0)
+	if (pc.ground.z > 0.0 && pc.misc.z < 0.99 && dot(P, pc.up.xyz) < 0.0 && floodlights == 0)
 	{
 		vec3 G = P * (pc.ground.x / dot(P, pc.up.xyz));
 		bool groundNetHit;
@@ -617,7 +668,7 @@ bool VulkanRTShadows::init()
 				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead);
 		shadowRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), lowAttachments, lowSubpass, shadowDependency));
 
-		std::array<vk::DescriptorSetLayoutBinding, 7> bindings = {
+		std::array<vk::DescriptorSetLayoutBinding, 8> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
@@ -625,6 +676,7 @@ bool VulkanRTShadows::init()
 			vk::DescriptorSetLayoutBinding(4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(5, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(7, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
@@ -698,7 +750,7 @@ bool VulkanRTShadows::init()
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
 			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 5),
-			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount),
+			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount),
 		};
 		descPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount, poolSizes));
@@ -749,7 +801,7 @@ namespace {
 // Everything a frame's acceleration structures use, released when the frame is done
 struct RTFrameResources : public Deletable
 {
-	std::unique_ptr<BufferData> vertices, indices, instances, netUVs;
+	std::unique_ptr<BufferData> vertices, indices, instances, netUVs, lights;
 	std::unique_ptr<BufferData> blasBuffer, tlasBuffer, scratch;
 	vk::UniqueAccelerationStructureKHR blas, tlas;
 	vk::UniqueFramebuffer framebuffer;
@@ -999,6 +1051,56 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	if (netUVs.empty())
 		netUVs.resize(2);
 
+	// Floodlights: placed in the court's frame, found from the net (its middle on the ground, its
+	// direction across the court; the towers are symmetric, so the signs don't matter). Without the
+	// net or the ground in view (close-ups), the game's light is used.
+	std::array<float, 20> lightData {};
+	if (cam.floodlights > 0 && groundValid && netMeshTris > 0)
+	{
+		glm::vec3 centre(0.f);
+		const size_t first = (size_t)opaqueTris * 3, count = (size_t)netMeshTris * 3;
+		for (size_t i = first; i < first + count; i++)
+			centre += vertexAt(indices[i]);
+		centre /= (float)count;
+		// on the ground (the court's top layer)
+		centre -= upDir * (glm::dot(centre, upDir) - groundTop);
+		// direction: principal axis of the net's vertices across the ground
+		glm::vec3 a = glm::normalize(glm::abs(upDir.x) < 0.9f ? glm::cross(upDir, glm::vec3(1, 0, 0)) : glm::cross(upDir, glm::vec3(0, 1, 0)));
+		glm::vec3 b = glm::cross(upDir, a);
+		float saa = 0.f, sab = 0.f, sbb = 0.f;
+		for (size_t i = first; i < first + count; i++)
+		{
+			const glm::vec3 d = vertexAt(indices[i]) - centre;
+			const float da = glm::dot(d, a), db = glm::dot(d, b);
+			saa += da * da;
+			sab += da * db;
+			sbb += db * db;
+		}
+		const float angle = 0.5f * std::atan2(2.f * sab, saa - sbb);
+		const glm::vec3 across = a * std::cos(angle) + b * std::sin(angle);
+		const glm::vec3 along = glm::cross(upDir, across);
+		static const int rays = std::clamp(getenv("VNBA_RT_LIGHT_RAYS") ? atoi(getenv("VNBA_RT_LIGHT_RAYS")) : 2, 1, 16);
+		static const bool bodies = getenv("VNBA_RT_LIGHT_BODY") ? atoi(getenv("VNBA_RT_LIGHT_BODY")) != 0 : true;
+		// a floodlight bank, ~1.5 m across
+		static const float radius = getenv("VNBA_RT_LIGHT_RADIUS") ? (float)atof(getenv("VNBA_RT_LIGHT_RADIUS")) : 7.5f;
+		lightData[0] = (float)cam.floodlights;
+		lightData[1] = (float)rays;
+		lightData[2] = bodies ? 1.f : 0.f;
+		lightData[3] = radius;
+		for (u32 i = 0; i < cam.floodlights; i++)
+		{
+			const glm::vec3 p = centre + across * cam.flood[i][0] + along * cam.flood[i][1] + upDir * cam.flood[i][2];
+			lightData[4 + i * 4 + 0] = p.x;
+			lightData[4 + i * 4 + 1] = p.y;
+			lightData[4 + i * 4 + 2] = p.z;
+			lightData[4 + i * 4 + 3] = cam.flood[i][3];
+		}
+		if (getenv("VNBA_RT_LOGFLOOD") != nullptr && FrameCount % 100 == 0)
+			WARN_LOG(RENDERER, "RT flood: frame %u centre %.1f %.1f %.1f across %.3f %.3f %.3f up %.3f %.3f %.3f light0 %.1f %.1f %.1f",
+					FrameCount, centre.x, centre.y, centre.z, across.x, across.y, across.z, upDir.x, upDir.y, upDir.z,
+					lightData[4], lightData[5], lightData[6]);
+	}
+
 	vk::Device device = getDevice();
 	auto res = std::make_unique<RTFrameResources>();
 	try {
@@ -1010,6 +1112,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		res->indices->upload((u32)(indices.size() * sizeof(u32)), indices.data());
 		res->netUVs = std::make_unique<BufferData>(netUVs.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
 		res->netUVs->upload((u32)(netUVs.size() * sizeof(float)), netUVs.data());
+		res->lights = std::make_unique<BufferData>(sizeof(lightData), vk::BufferUsageFlagBits::eStorageBuffer);
+		res->lights->upload((u32)sizeof(lightData), lightData.data());
 
 		// Bottom level: the frame's triangles. Geometry 1 (the net) isn't opaque: ray queries see
 		// its hits as candidates.
@@ -1113,12 +1217,13 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	vk::DescriptorImageInfo colorInfo = readsColor ? vk::DescriptorImageInfo(*sampler, colorView, vk::ImageLayout::eShaderReadOnlyOptimal)
 			: depthInfo;
 	vk::DescriptorBufferInfo netUVInfo(*res->netUVs->buffer, 0, VK_WHOLE_SIZE);
+	vk::DescriptorBufferInfo lightsInfo(*res->lights->buffer, 0, VK_WHOLE_SIZE);
 	// without the net's texture, a placeholder (not read)
 	vk::DescriptorImageInfo netTexInfo = netTexture != nullptr
 			? vk::DescriptorImageInfo(*netSampler, netTexture->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal)
 			: depthInfo;
 	vk::WriteDescriptorSetAccelerationStructureKHR asInfo(*res->tlas);
-	std::array<vk::WriteDescriptorSet, 7> writes = {
+	std::array<vk::WriteDescriptorSet, 8> writes = {
 		vk::WriteDescriptorSet(descSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
 		vk::WriteDescriptorSet(descSet, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
 		vk::WriteDescriptorSet(descSet, 2, 0, vk::DescriptorType::eCombinedImageSampler, mulInfo),
@@ -1126,6 +1231,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		vk::WriteDescriptorSet(descSet, 4, 0, vk::DescriptorType::eCombinedImageSampler, colorInfo),
 		vk::WriteDescriptorSet(descSet, 5, 0, vk::DescriptorType::eStorageBuffer, nullptr, netUVInfo),
 		vk::WriteDescriptorSet(descSet, 6, 0, vk::DescriptorType::eCombinedImageSampler, netTexInfo),
+		vk::WriteDescriptorSet(descSet, 7, 0, vk::DescriptorType::eStorageBuffer, nullptr, lightsInfo),
 	};
 	device.updateDescriptorSets(writes, nullptr);
 

@@ -463,6 +463,12 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 	// bilinear-filtered texture is 3D and is never squeezed.
 	if (pp->pcw.Texture && pp->tsp.FilterMode != 0)
 		return;
+	// Fix 3 - VT1 SEGA logo letters and falling TM jumping, VT2 Virtua Tennis logo too narrow: faces
+	// of 3D objects that turn to face the camera are flat for a frame (exact depth, point sampled).
+	// The 2D layer never uses backface culling (cull mode 0/1, checked on the HUD, menus, player
+	// select and matches of both games): a flat polygon culled by orientation is 3D.
+	if (pp->isp.CullMode >= 2)
+		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;
 }

@@ -34,6 +34,8 @@
 #include "lua/lua.h"
 #include "gui_chat.h"
 #include "imgui_driver.h"
+#include "hw/pvr/frame_interp.h"
+#include "hw/sh4/sh4_sched.h"
 #if FC_PROFILER
 #include "implot.h"
 #endif
@@ -1447,6 +1449,8 @@ void gui_display_ui()
 static u64 LastFPSTime;
 static int lastFrameCount = 0;
 static float fps = -1;
+static u64 lastEmuTime;
+static float gameSpeed = 1.f;
 
 static std::string getFPSNotification()
 {
@@ -1454,13 +1458,19 @@ static std::string getFPSNotification()
 	{
 		u64 now = getTimeMs();
 		if (now - LastFPSTime >= 1000) {
-			fps = ((float)MainFrameCount - lastFrameCount) * 1000.f / (now - LastFPSTime);
+			// Frames shown on screen, including the 120 fps mode in-between frames
+			const u32 frameCount = MainFrameCount + frameinterp::inBetweenFrames();
+			fps = ((float)frameCount - lastFrameCount) * 1000.f / (now - LastFPSTime);
+			// Game speed: emulated time elapsed vs. real time (1.00x is full speed)
+			const u64 emuNow = sh4_sched_now64();
+			gameSpeed = LastFPSTime == 0 ? 1.f : (float)(emuNow - lastEmuTime) / SH4_MAIN_CLOCK * 1000.f / (now - LastFPSTime);
+			lastEmuTime = emuNow;
 			LastFPSTime = now;
-			lastFrameCount = MainFrameCount;
+			lastFrameCount = frameCount;
 		}
 		if (fps >= 0.f && fps < 9999.f) {
-			char text[32];
-			snprintf(text, sizeof(text), "F:%4.1f%s", fps, settings.input.fastForwardMode ? " >>" : "");
+			char text[48];
+			snprintf(text, sizeof(text), "F:%4.1f %.2fx%s", fps, gameSpeed, settings.input.fastForwardMode ? " >>" : "");
 
 			return std::string(text);
 		}

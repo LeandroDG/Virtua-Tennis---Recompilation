@@ -6,6 +6,7 @@
 */
 #include "ta.h"
 #include "ta_ctx.h"
+#include "frame_interp.h"
 #include "pvr_mem.h"
 #include "Renderer_if.h"
 #include "cfg/option.h"
@@ -1349,6 +1350,8 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 			|| config::RendererType == RenderType::DirectX11_OIT
 			|| config::RendererType == RenderType::Vulkan_OIT;
 	const bool mergeTranslucent = config::PerStripSorting || perPixel;
+
+	frameinterp::captureStrips(ctx, previousPass, pass);
 
 	if (config::RenderResolution > 480 && !config::EmulateFramebuffer && config::FixUpscaleBleedingEdge)
 	{

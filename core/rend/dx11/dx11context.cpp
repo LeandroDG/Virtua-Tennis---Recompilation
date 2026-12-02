@@ -23,6 +23,7 @@
 #include "sdl/sdl.h"
 #endif
 #include "hw/pvr/Renderer_if.h"
+#include "hw/pvr/frame_interp.h"
 #include "emulator.h"
 #include "dx11_driver.h"
 #include "imgui_impl_dx11.h"
@@ -239,7 +240,7 @@ void DX11Context::Present()
 		hr = DXGI_ERROR_DEVICE_RESET;
 	}
 	else if (swapOnVSync) {
-		int swapInterval = std::clamp((int)(settings.display.refreshRate / 60.f * gameSwapInterval), 1, 4);
+		int swapInterval = std::clamp((int)(settings.display.refreshRate / 60.f * gameSwapInterval) / frameinterp::presentDivisor(), 1, 4);
 		hr = swapchain->Present(swapInterval, 0);
 	}
 	else {

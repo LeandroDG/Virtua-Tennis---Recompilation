@@ -1,4 +1,5 @@
 #include "Renderer_if.h"
+#include "frame_interp.h"
 #include "spg.h"
 #include "rend/texconv.h"
 #include "rend/transform_matrix.h"
@@ -11,7 +12,9 @@
 #include "hw/sh4/sh4_sched.h"
 #include "profiler/fc_profiler.h"
 #include "network/ggpo.h"
+#include "ui/imgui_driver.h"
 
+#include <chrono>
 #include <mutex>
 #include <deque>
 
@@ -228,6 +231,8 @@ private:
 			// If rendering to texture or in full framebuffer emulation, continue locking until the frame is rendered
 			renderEnd.Set();
 		rend_allow_rollback();
+		if (renderToScreen && frameinterp::prepare(taContext->rend))
+			renderInBetweenFrame(taContext->rend);
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Render");
 			try {
@@ -247,6 +252,25 @@ private:
 
 		//clear up & free data ..
 		FinishRender(taContext);
+	}
+
+	// 120 fps mode: render and present the interpolated frame that goes before this one
+	void renderInBetweenFrame(rend_context& ctx)
+	{
+		auto start = std::chrono::steady_clock::now();
+		frameinterp::swapVertices(ctx);
+		bool rendered;
+		try {
+			rendered = renderer->Render();
+		} catch (...) {
+			frameinterp::swapVertices(ctx);
+			throw;
+		}
+		frameinterp::swapVertices(ctx);
+		if (!rendered || !renderer->Present() || imguiDriver == nullptr)
+			return;
+		imguiDriver->present();
+		frameinterp::inBetweenPresented(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 	}
 
 	void renderFramebuffer(const FramebufferInfo& config)

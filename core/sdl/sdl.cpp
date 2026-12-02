@@ -116,6 +116,19 @@ static void sdl_close_joystick(SDL_JoystickID instance)
 		gamepad->close();
 }
 
+// Debug: window title shows the game and the test being run (VT_TITLE, set by dump_run.ps1)
+static std::string vtWindowTitle(const char *base)
+{
+	std::string t = base;
+	const char *g = getenv("VNBA_START_GAME");
+	if (g != nullptr && *g)
+		t += std::string(" - ") + (std::string(g) == "vtennis" ? "VT1" : std::string(g) == "vtenis2c" ? "VT2" : g);
+	const char *tst = getenv("VT_TITLE");
+	if (tst != nullptr && *tst)
+		t += std::string(" - TEST: ") + tst;
+	return t;
+}
+
 static void setWindowTitleGame()
 {
 	std::string title = config::loadStr("window", "title");
@@ -128,7 +141,7 @@ static void setWindowTitleGame()
 	}
 #ifdef VNBA_PRODUCT
 	(void)title;
-	SDL_SetWindowTitle(window, VNBA_WINDOW_TITLE);
+	SDL_SetWindowTitle(window, vtWindowTitle(VNBA_WINDOW_TITLE).c_str());
 #else
 	SDL_SetWindowTitle(window, ("Flycast - " + title).c_str());
 #endif
@@ -154,7 +167,7 @@ static void captureMouse(bool capture)
 		{
 			if (config::UseRawInput)
 				SDL_ShowCursor(SDL_DISABLE);
-			SDL_SetWindowTitle(window, VNBA_WINDOW_TITLE " - mouse capture");
+			SDL_SetWindowTitle(window, vtWindowTitle(VNBA_WINDOW_TITLE " - mouse capture").c_str());
 			mouseCaptured = true;
 		}
 	}
@@ -165,7 +178,7 @@ static void emuEventCallback(Event event, void *)
 	switch (event)
 	{
 	case Event::Terminate:
-		SDL_SetWindowTitle(window, VNBA_WINDOW_TITLE);
+		SDL_SetWindowTitle(window, vtWindowTitle(VNBA_WINDOW_TITLE).c_str());
 		sdl_stopHaptic(0);
 		break;
 	case Event::Pause:
@@ -887,7 +900,7 @@ bool sdl_recreate_window(u32 flags)
 	flags |= SDL_WINDOW_FULLSCREEN;
 #endif
 
-	window = SDL_CreateWindow(VNBA_WINDOW_TITLE, windowPos.x, windowPos.y,
+	window = SDL_CreateWindow(vtWindowTitle(VNBA_WINDOW_TITLE).c_str(), windowPos.x, windowPos.y,
 			windowPos.w * hdpiScaling, windowPos.h * hdpiScaling, flags);
 	if (window == nullptr)
 	{

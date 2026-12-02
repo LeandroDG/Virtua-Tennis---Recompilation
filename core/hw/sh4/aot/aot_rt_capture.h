@@ -32,3 +32,6 @@ struct RtCamera
 bool aot_rt_enable(bool enable);
 // Latest camera data. Thread-safe snapshot.
 RtCamera aot_rt_camera();
+// Called by the renderer every frame (render thread, before the TA is parsed): drops the game's
+// baked shadow polygons while ray-traced shadows are on
+void aot_rt_frame(bool rayTracing);

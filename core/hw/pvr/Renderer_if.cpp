@@ -12,6 +12,7 @@
 #include "profiler/fc_profiler.h"
 #include "network/ggpo.h"
 #include "rend/rt/rt_debug.h"
+#include "hw/sh4/aot/aot_rt_capture.h"
 
 #include <mutex>
 #include <deque>
@@ -213,6 +214,7 @@ private:
 			retro_resize_renderer(taContext->rend.framebufferWidth, taContext->rend.framebufferHeight,
 					getOutputFramebufferAspectRatio());
 #endif
+		aot_rt_frame(config::RayTracing);
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Process");
 			try {

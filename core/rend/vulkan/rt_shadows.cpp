@@ -87,13 +87,30 @@ void main()
 	if (dot(n, L) <= 0.05)
 		return;		// facing away from the light: already dark in the game's own shading
 
+	// Soft shadows: rays spread over a cone the size of a light source (~0.7 deg), the pattern
+	// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions
 	vec3 origin = P + n * (0.3 + 0.002 * w);
-	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.2, L, 3000.0);
-	while (rayQueryProceedEXT(rq))
-		;
-	if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
-		FragColor = vec4(vec3(1.0 - pc.light.w), 1.0);
+	vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
+	vec3 t2 = cross(L, t1);
+	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+	uvec2 ic = uvec2(c) & 3u;
+	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0;
+	const int RAYS = 8;
+	const float coneRadius = 0.012;
+	float blocked = 0.0;
+	for (int i = 0; i < RAYS; i++)
+	{
+		float r = coneRadius * sqrt((float(i) + 0.5) / float(RAYS));
+		float a = rot + float(i) * 2.3999632;
+		vec3 dir = normalize(L + (t1 * cos(a) + t2 * sin(a)) * r);
+		rayQueryEXT rq;
+		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT, 0xFF, origin, 0.2, dir, 3000.0);
+		while (rayQueryProceedEXT(rq))
+			;
+		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+			blocked += 1.0;
+	}
+	FragColor = vec4(vec3(1.0 - pc.light.w * blocked / float(RAYS)), 1.0);
 }
 )";
 

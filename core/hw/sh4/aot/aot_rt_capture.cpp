@@ -26,6 +26,7 @@
 #include "hw/sh4/sh4_if.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/pvr/Renderer_if.h"
+#include "hw/pvr/ta_ctx.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -36,6 +37,7 @@
 #include <vector>
 
 extern u32 aot_hook_pc, aot_hook_pc2;
+extern void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 
 namespace
 {
@@ -118,6 +120,68 @@ void updateCamera(const Sh4Context *ctx)
 	camera.valid = true;
 	lastCameraFrame = FrameCount;
 }
+}
+
+// Baked shadows: the game draws its own shadows as textured translucent polygons on the ground.
+// With ray-traced shadows they would darken twice, so those strips are dropped from the TA
+// stream. Signatures are TSP:TCW pairs (hex); VNBA_RT_DROP=tsp:tcw,... overrides the list.
+namespace
+{
+struct PolySignature { u32 tsp, tcw; };
+std::vector<PolySignature> dropSignatures;
+bool dropBakedShadows = false;
+void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
+
+void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
+{
+	if (prevPolyHook != nullptr)
+		prevPolyHook(v, count, listType, pp);
+	if (!dropBakedShadows || listType != ListType_Translucent || pp->count == 0)
+		return;
+	for (const PolySignature& sig : dropSignatures)
+		if (pp->tsp.full == sig.tsp && (sig.tcw == 0 || pp->tcw.full == sig.tcw))
+		{
+			// skip the strip's vertices too
+			pp->first += pp->count;
+			pp->count = 0;
+			return;
+		}
+}
+
+void parseSignatures(const char *list)
+{
+	dropSignatures.clear();
+	for (const char *p = list; p != nullptr && *p; )
+	{
+		char *end;
+		PolySignature sig {};
+		sig.tsp = (u32)strtoul(p, &end, 16);
+		if (*end == ':')
+			sig.tcw = (u32)strtoul(end + 1, &end, 16);
+		dropSignatures.push_back(sig);
+		p = *end ? end + 1 : end;
+	}
+}
+}
+
+void aot_rt_frame(bool rayTracing)
+{
+	static bool init;
+	static const char *envList = getenv("VNBA_RT_DROP");
+	if (!init)
+	{
+		init = true;
+		// Virtua Tennis 2 match: star shadows of the chairs, umpire chair and ball boys (941324e4),
+		// net and ball boy shadows (941804c0), player shadows (38080440, 6c1804c0, 381804c0)
+		parseSignatures(envList != nullptr ? envList : "941324e4,941804c0,38080440,6c1804c0,381804c0");
+	}
+	dropBakedShadows = (rayTracing ? aot_rt_camera().valid : envList != nullptr) && !dropSignatures.empty();
+	// keep the hook chained, the widescreen patches may reinstall theirs
+	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)
+	{
+		prevPolyHook = vnba_poly_hook;
+		vnba_poly_hook = rtPolyHook;
+	}
 }
 
 bool aot_rt_enable(bool enable)

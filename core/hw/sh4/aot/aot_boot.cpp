@@ -446,6 +446,12 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 	// boxes and panels at ~0.0025). The 3D scene never produces polygons of constant depth.
 	if (minx <= 1.f && maxx >= 639.f)
 		return;	// full-screen 2D layer (fade)
+	// 3D faces that turn to face the camera are flat too (VT1 SEGA logo: the letters and the falling
+	// TM, VT2 Virtua Tennis logo). The 2D layer never uses backface culling (cull mode 0/1, checked on
+	// the HUD, menus, player select and matches of both games): a flat polygon culled by
+	// orientation belongs to a 3D object and is never squeezed.
+	if (pp->isp.CullMode >= 2)
+		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;
 }

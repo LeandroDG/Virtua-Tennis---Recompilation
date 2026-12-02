@@ -318,7 +318,7 @@ void main()
 		{
 			// a ring of short grazing rays (~20 deg above the ground) finds what stands next to
 			// the point (the hemisphere rays above mostly go up and miss a shoe)
-			const int CONTACT_RAYS = 8;
+			const int CONTACT_RAYS = 16;	// (fewer show as spokes around thin legs)
 			for (int i = 0; i < CONTACT_RAYS; i++)
 			{
 				float a = rot + float(i) * (6.2831853 / float(CONTACT_RAYS));
@@ -379,7 +379,9 @@ void main()
 			const bool qOnGround = snapGround(Pq);
 			float box = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
 			// both on the ground plane: same surface
-			float k = onGround && qOnGround ? box : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
+			// The ground only takes ground samples: next to a shoe, the shoe's samples (at about the
+			// same depth, less shadowed as an upright surface) would leave a light halo around the feet
+			float k = onGround ? (qOnGround ? box : 0.0) : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
 #if BLUR_PASS == 1
 			vec3 v = texelFetch(mulTex, ivec2(q), 0).rgb;
 #else
@@ -413,7 +415,9 @@ void main()
 		vec3 origin = P + (onGround ? n * (0.03 + 0.0003 * w) : -normalize(P) * (0.3 + 0.002 * w));
 		bool hit;
 		float t = netTransmission(origin, L, pc.misc.w, w * pc.pixToPvrX.x / pc.proj.x, hit);
-		FragColor.rgb *= 1.0 - strength * (1.0 - t);
+		// The net only blocks the sun's light: where another shadow already falls (a net post's),
+		// it adds nothing
+		FragColor.rgb = mix(FragColor.rgb, min(FragColor.rgb, vec3(1.0 - strength)), 1.0 - t);
 	}
 #endif
 }

@@ -135,6 +135,7 @@ std::string aot_boot_snapshot_path(const std::string& game, int region)
 // The program area is rescanned every few frames so that pools that are (re)written later are
 // patched too, and so that the view follows window resizes.
 //   VNBA_WS_MODE=stretch|off   (product: Settings -> Video -> Widescreen mode)
+//   VNBA_WS_ASPECT=<w/h>       force the native aspect instead of the window's (e.g. 2.333)
 bool aot_ws_active;
 static int wsGameMode = -1;	// widescreen mode of the running game, -1: no game
 static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp);
@@ -180,14 +181,40 @@ static u32 wsAspectBits;	// the aspect value written into the camera pools
 
 static int wsTargetStretch()
 {
-	float aspect = 16.f / 9.f;
-	if (const char *e = getenv("VNBA_WS_ASPECT"))
-		aspect = (float)atof(e);
-	else if (settings.display.width > 0 && settings.display.height > 0)
+	float aspect;
+	static const float forced = getenv("VNBA_WS_ASPECT") ? (float)atof(getenv("VNBA_WS_ASPECT")) : 0.f;
+	if (forced > 0.f)
+		aspect = forced;
+	else if (settings.display.width >= 64 && settings.display.height >= 64)
 		aspect = (float)settings.display.width / settings.display.height;
+	else
+		return wsStretch;	// no usable size (e.g. minimized window): keep the current shape
 	// from 4:3 (nothing to widen) to 32:9 (super ultrawide)
 	aspect = std::clamp(aspect, 4.f / 3.f, 32.f / 9.f);
 	return (int)std::lround(aspect * 75.f);	// aspect / (4/3) * 100
+}
+
+static u32 wsAspectFor(int stretch)
+{
+	const float aspect = 4.f / 3.f * stretch / 100.f;
+	u32 bits;
+	memcpy(&bits, &aspect, 4);
+	return bits;
+}
+
+// An aspect value of a camera pool: the original 4/3, or one written by this code for any window
+// shape (savestates keep the value of the shape they were made with), or the fixed 16/9 of older
+// builds.
+static bool wsIsCameraAspect(u32 bits)
+{
+	if ((bits & 0xFFFFFFF0) == 0x3FAAAAA0)	// ~4/3
+		return true;
+	float f;
+	memcpy(&f, &bits, 4);
+	if (!(f > 1.3f && f < 3.6f))
+		return false;
+	constexpr u32 OLD_16_9 = 0x3FE38E39;
+	return bits == OLD_16_9 || bits == wsAspectFor((int)std::lround(f * 75.f));
 }
 
 // Game closed: the next one decides its mode again
@@ -204,23 +231,20 @@ void aot_ws_unload()
 
 void aot_ws_apply_overrides();
 
-void aot_ws_tick()
+static void wsTick(bool force)
 {
 	static u32 n;
-	if ((n++ & 0x3FFF) != 0)	// ~ every 2 frames
+	if ((n++ & 0x3FFF) != 0 && !force)	// ~ every 2 frames
 		return;
 	constexpr u32 FAR_3000 = 0x453B8000, FAR_300 = 0x43960000;
 	// follow the window (resize, full screen)
-	const u32 previous = wsAspectBits;
 	const int stretch = wsTargetStretch();
 	if (stretch != wsStretch || wsAspectBits == 0)
 	{
 		wsStretch = stretch;
 		aot_ws_apply_overrides();
 	}
-	const float wideAspect = 4.f / 3.f * wsStretch / 100.f;
-	u32 wide;
-	memcpy(&wide, &wideAspect, 4);
+	const u32 wide = wsAspectFor(wsStretch);
 	wsAspectBits = wide;
 	const AotGameInfo& g = aot_game_info();
 	if (!g.valid)
@@ -230,10 +254,7 @@ void aot_ws_tick()
 	for (u32 a = start; a + 12 < end; a += 4)
 	{
 		const u32 *w = (const u32 *)&mem_b[(a - 8) & RAM_MASK];
-		if ((w[2] & 0xFFFFFFF0) != 0x3FAAAAA0	// ~4/3
-				&& (previous == 0 || w[2] != previous))	// or patched for an earlier window shape
-			continue;
-		if (w[2] == wide)
+		if (w[2] == wide || !wsIsCameraAspect(w[2]))
 			continue;
 		bool camera = false;
 		for (int k = -1; k <= 5 && !camera; k++)
@@ -243,6 +264,11 @@ void aot_ws_tick()
 			continue;
 		addrspace::write32(a, wide);	// through the bus: write protection re-verifies the page
 	}
+}
+
+void aot_ws_tick()
+{
+	wsTick(false);
 }
 
 extern u32 aot_hook_pc, aot_hook_pc2;
@@ -289,7 +315,7 @@ static void applyGamePatches()
 	vnba_sprite_keep_fullscreen = true;
 	if (getenv("VNBA_HUD_STRETCH") == nullptr)
 		vnba_poly_hook = wsPolyHook;
-	aot_ws_tick();
+	wsTick(true);
 	NOTICE_LOG(BOOT, "Native widescreen (%d%% wide cameras, 4:3 HUD)", wsStretch);
 }
 

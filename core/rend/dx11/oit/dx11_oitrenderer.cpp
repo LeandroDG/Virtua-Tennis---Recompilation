@@ -92,6 +92,10 @@ struct DX11OITRenderer : public DX11Renderer
 		desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
 		success = SUCCEEDED(device->CreateBuffer(&desc, nullptr, &vtxPolyConstants.get())) && success;
 
+		desc.ByteWidth = sizeof(SSAOConstants);
+		desc.ByteWidth = (((desc.ByteWidth - 1) >> 4) + 1) << 4;
+		success = SUCCEEDED(device->CreateBuffer(&desc, nullptr, &ssaoConstants.get())) && success;
+
 		return success;
 	}
 
@@ -145,6 +149,7 @@ struct DX11OITRenderer : public DX11Renderer
 
 	void Term() override
 	{
+		ssaoConstants.reset();
 		vtxPolyConstants.reset();
 		finalInputLayout.reset();
 		mainInputLayout.reset();
@@ -443,6 +448,66 @@ struct DX11OITRenderer : public DX11Renderer
 		deviceContext->IASetIndexBuffer(indexBuffer, DXGI_FORMAT_R32_UINT, 0);
 	}
 
+	struct SSAOConstants
+	{
+		float invViewport[2];
+		float projScale[2];
+		float radius;
+		float intensity;
+		float focalPx;
+		float bias;
+	};
+
+	// Darken the opaque layer with screen-space ambient occlusion computed from the opaque depth
+	void applySSAO()
+	{
+		// Tuned empirically on Virtua Tennis match and close-up scenes (radius in game world units).
+		// The fov only skews the reconstructed normals slightly, so a fixed guess is used.
+		constexpr float tanHalfFov = 0.45f;
+		constexpr float radius = 30.f;
+		constexpr float intensity = 2.f;
+		constexpr float bias = 0.15f;
+
+		SSAOConstants constants;
+		constants.invViewport[0] = 1.f / width;
+		constants.invViewport[1] = 1.f / height;
+		constants.projScale[0] = tanHalfFov * width / height;
+		constants.projScale[1] = tanHalfFov;
+		constants.radius = radius;
+		constants.intensity = intensity;
+		constants.focalPx = 0.5f * height / tanHalfFov;
+		constants.bias = bias;
+		D3D11_MAPPED_SUBRESOURCE mappedSubres;
+		deviceContext->Map(ssaoConstants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedSubres);
+		memcpy(mappedSubres.pData, &constants, sizeof(constants));
+		deviceContext->Unmap(ssaoConstants, 0);
+
+		D3D11_RECT savedScissor;
+		UINT scissorCount = 1;
+		deviceContext->RSGetScissorRects(&scissorCount, &savedScissor);
+		D3D11_RECT rect { 0, 0, (LONG)width, (LONG)height };
+		deviceContext->RSSetScissorRects(1, &rect);
+
+		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &opaqueRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
+		// opaque color *= ao
+		deviceContext->OMSetBlendState(blendStates.getState(true, 0, 2), nullptr, 0xffffffff);
+		deviceContext->OMSetDepthStencilState(depthStencilStates.getState(false, false, 0, false), 0);
+		setCullMode(0);
+		deviceContext->PSSetShaderResources(0, 1, &depthView.get());
+		deviceContext->PSSetConstantBuffers(3, 1, &ssaoConstants.get());
+		deviceContext->IASetInputLayout(finalInputLayout);
+		deviceContext->VSSetShader(shaders.getFinalVertexShader(), nullptr, 0);
+		deviceContext->PSSetShader(shaders.getSSAOShader(), nullptr, 0);
+		deviceContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+		deviceContext->Draw(4, 0);
+
+		ID3D11ShaderResourceView * const nullView = nullptr;
+		deviceContext->PSSetShaderResources(0, 1, &nullView);
+		deviceContext->IASetInputLayout(mainInputLayout);
+		if (scissorCount == 1)
+			deviceContext->RSSetScissorRects(1, &savedScissor);
+	}
+
 	void renderABuffer(bool lastPass)
 	{
 		if (!lastPass)
@@ -575,6 +640,8 @@ struct DX11OITRenderer : public DX11Renderer
 			drawList<ListType_Opaque, false, DX11OITShaders::Color>(rendContext->global_param_op, previous_pass.op_count, op_count);
 			drawList<ListType_Punch_Through, false, DX11OITShaders::Color>(rendContext->global_param_pt, previous_pass.pt_count, pt_count);
 		    deviceContext->PSSetShaderResources(4, 1, &nullView);
+			if (config::SSAO && !rendContext->isRTT && render_pass == render_pass_count - 1)
+				applySSAO();
 
 			//
 			// PASS 3: Render TR to a-buffers
@@ -727,6 +794,7 @@ private:
 	ComPtr<ID3D11InputLayout> mainInputLayout; // FIXME
 	ComPtr<ID3D11InputLayout> finalInputLayout;
 	ComPtr<ID3D11Buffer> vtxPolyConstants;
+	ComPtr<ID3D11Buffer> ssaoConstants;
 	int64_t pixelBufferSize = 0;
 	u32 maxWidth = 0;
 	u32 maxHeight = 0;

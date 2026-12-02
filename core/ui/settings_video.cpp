@@ -264,6 +264,11 @@ void gui_settings_video()
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,
     				T("Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nFor the best quality also raise the Internal Resolution above your screen resolution (supersampling)."));
     	}
+    	{
+    		DisabledScope _(config::RendererType != RenderType::DirectX11_OIT);
+    		OptionCheckbox(T("Ambient Occlusion (SSAO)"), config::SSAO,
+    				T("Experimental. Adds soft contact shadows where surfaces meet (players' feet, net posts, stands). DirectX 11 (per-pixel) only."));
+    	}
 #endif
     }
 	if (perPixel)

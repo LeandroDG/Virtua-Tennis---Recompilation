@@ -689,6 +689,81 @@ float4 main(uint vertexId : SV_VertexID) : SV_Position
 }
 )";
 
+// Screen-space ambient occlusion, applied to the opaque layer before the translucent a-buffer is
+// resolved. The PVR only gives screen x/y and 1/w per vertex, so view-space positions are
+// rebuilt from the opaque depth buffer (log2-encoded 1/w, see getFragDepth) and an assumed fov.
+static const char OITSSAOShaderSource[] = R"(
+Texture2D<float> depthTex : register(t0);
+
+cbuffer ssaoConstants : register(b3)
+{
+	float2 invViewport;	// 1 / render size in pixels
+	float2 projScale;	// view-space x/y per unit of depth at NDC +/-1
+	float radius;		// world units
+	float intensity;
+	float focalPx;		// pixels per world unit at depth 1
+	float bias;
+};
+
+#define SAMPLES 16
+
+float viewDepth(float2 p)
+{
+	float d = depthTex.Load(int3(p, 0));
+	if (d <= 0.f)
+		return 0.f;	// background (cleared depth)
+	return 100000.f / (exp2(d * 34.f) - 1.f);
+}
+
+float3 viewPos(float2 p, float z)
+{
+	return float3((p * invViewport * 2.f - 1.f) * projScale * z, z);
+}
+
+float4 main(float4 pos : SV_Position) : SV_Target
+{
+	float2 c = floor(pos.xy) + 0.5f;
+	float z = viewDepth(c);
+	if (z == 0.f)
+		return 1.f;
+	float3 P = viewPos(c, z);
+
+	// Normal from the neighbours on the same surface (smallest depth step on each axis)
+	float zr = viewDepth(c + float2(1, 0)), zl = viewDepth(c - float2(1, 0));
+	float zd = viewDepth(c + float2(0, 1)), zu = viewDepth(c - float2(0, 1));
+	float3 dx = (zl == 0.f || (zr != 0.f && abs(zr - z) < abs(zl - z))) ? viewPos(c + float2(1, 0), zr) - P : P - viewPos(c - float2(1, 0), zl);
+	float3 dy = (zu == 0.f || (zd != 0.f && abs(zd - z) < abs(zu - z))) ? viewPos(c + float2(0, 1), zd) - P : P - viewPos(c - float2(0, 1), zu);
+	float3 n = normalize(cross(dx, dy));
+	if (dot(n, P) > 0.f)
+		n = -n;
+
+	float rPx = radius * focalPx / z;
+	if (rPx < 2.f)
+		return 1.f;
+	rPx = min(rPx, 0.15f / invViewport.y);
+
+	// Per-pixel rotation of the sample spiral (interleaved gradient noise)
+	float rot = 6.2831853f * frac(52.9829189f * frac(dot(c, float2(0.06711056f, 0.00583715f))));
+	float occlusion = 0.f;
+	[unroll]
+	for (int i = 0; i < SAMPLES; i++)
+	{
+		float t = (i + 0.5f) / SAMPLES;
+		float a = rot + i * 2.3999632f;
+		float2 q = floor(c + rPx * t * float2(cos(a), sin(a))) + 0.5f;
+		float zq = viewDepth(q);
+		if (zq == 0.f)
+			continue;
+		float3 v = viewPos(q, zq) - P;
+		float vv = dot(v, v);
+		float falloff = saturate(1.f - vv / (radius * radius));
+		occlusion += saturate(dot(v, n) * rsqrt(vv + 1e-6f) - bias) * falloff;
+	}
+	float ao = saturate(1.f - intensity * occlusion / SAMPLES);
+	return float4(ao, ao, ao, 1.f);
+}
+)";
+
 static const char OITTranslucentModvolShaderSource[] = R"(
 #include "oit_header.hlsl"
 
@@ -979,6 +1054,13 @@ const ComPtr<ID3D11VertexShader>& DX11OITShaders::getFinalVertexShader()
 		finalVertexShader = compileVS(OITFinalVertexShaderSource, "main", nullptr);
 
 	return finalVertexShader;
+}
+
+const ComPtr<ID3D11PixelShader>& DX11OITShaders::getSSAOShader()
+{
+	if (!ssaoShader)
+		ssaoShader = compilePS(OITSSAOShaderSource, "main", nullptr);
+	return ssaoShader;
 }
 
 const ComPtr<ID3D11PixelShader>& DX11OITShaders::getTrModVolShader(int type)

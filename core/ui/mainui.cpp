@@ -27,6 +27,7 @@
 #include "imgui_driver.h"
 #include "profiler/fc_profiler.h"
 #include "oslib/i18n.h"
+#include "input/gamepad_device.h"
 
 #include <chrono>
 #include <thread>
@@ -65,6 +66,34 @@ bool mainui_rend_frame()
 		{
 			stateLoaded = true;
 			gui_loadState(false);
+		}
+		// Debug: VT_PRESS="<frame>:<start|a|b|up|down|left|right>,..." holds that player 1 button
+		// for 8 frames from the given frame, to script menu navigation for captures.
+		static std::vector<std::pair<u32, u32>> presses = [] {
+			std::vector<std::pair<u32, u32>> v;
+			const char *env = getenv("VT_PRESS");
+			for (const char *p = env; p && *p; )
+			{
+				u32 frame = (u32)strtoul(p, (char **)&p, 10);
+				std::string name;
+				if (*p == ':')
+					for (p++; *p && *p != ','; p++)
+						name += *p;
+				u32 bit = name == "a" ? DC_BTN_A : name == "b" ? DC_BTN_B : name == "up" ? DC_DPAD_UP
+						: name == "down" ? DC_DPAD_DOWN : name == "left" ? DC_DPAD_LEFT
+						: name == "right" ? DC_DPAD_RIGHT : DC_BTN_START;
+				v.emplace_back(frame, bit);
+				if (*p == ',')
+					p++;
+			}
+			return v;
+		}();
+		for (const auto& [frame, bit] : presses)
+		{
+			if (FrameCount == frame)
+				kcode[0] &= ~bit;
+			else if (FrameCount == frame + 8)
+				kcode[0] |= bit;
 		}
 		try {
 			if (!emu.render())

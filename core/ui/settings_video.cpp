@@ -257,8 +257,23 @@ void gui_settings_video()
     			T("Stretch the screen horizontally"), "%d%%");
     	OptionCheckbox(T("Rotate Screen 90°"), config::Rotate90, T("Rotate the screen 90° counterclockwise"));
 #else
-    	OptionCheckbox(T("Widescreen 16:9"), config::Widescreen,
-    			T("Native 16:9 mode: the game camera renders the full wide view (net, players, umpires and crowd included) while the scoreboard keeps its 4:3 proportions.\nTakes effect the next time the game starts."));
+		const char *wsHelp = T("Native 16:9 mode: the game camera renders the full wide view (net, players, umpires and crowd included) while the scoreboard keeps its 4:3 proportions.\nTakes effect the next time the game starts.");
+		extern bool aot_ws_active;
+		if (game_started && aot_ws_active)
+		{
+			// While the game runs, the native 16:9 mode turns Widescreen off (aot_boot.cpp), so the
+			// checkbox would read unchecked: show and change the saved choice instead.
+			const bool perGame = config::Settings::instance().hasPerGameConfig();
+			const std::string section = perGame ? settings.content.gameId : "config";
+			const std::string key = perGame ? "config.rend.WideScreen" : "rend.WideScreen";
+			bool wanted = config::loadBool(section, key, config::loadBool("config", "rend.WideScreen", true));
+			if (ImGui::Checkbox(T("Widescreen 16:9"), &wanted))
+				config::saveBool(section, key, wanted);
+			ImGui::SameLine();
+			ShowHelpMarker(wsHelp);
+		}
+		else
+			OptionCheckbox(T("Widescreen 16:9"), config::Widescreen, wsHelp);
     	{
     		DisabledScope _(isVulkan(config::RendererType));
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,

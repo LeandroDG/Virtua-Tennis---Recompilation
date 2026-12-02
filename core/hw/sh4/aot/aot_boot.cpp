@@ -422,10 +422,14 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	const float z = v[0].z;
 	float minx = v[0].x, maxx = v[0].x, miny = v[0].y, maxy = v[0].y;
+	// The 2D layer is drawn at one literal depth (1.01, 2, 10000...). exactDepth records whether
+	// all depths are exactly equal; it is used for fix 1 below.
+	bool exactDepth = true;
 	for (u32 i = 1; i < count; i++)
 	{
 		if (std::fabs(v[i].z - z) > z * 1e-4f)
 			return;
+		exactDepth = exactDepth && v[i].z == z;
 		minx = std::min(minx, v[i].x);
 		maxx = std::max(maxx, v[i].x);
 		miny = std::min(miny, v[i].y);
@@ -446,6 +450,12 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 	// boxes and panels at ~0.0025). The 3D scene never produces polygons of constant depth.
 	if (minx <= 1.f && maxx >= 639.f)
 		return;	// full-screen 2D layer (fade)
+	// Fix 1 - stray triangles and holes in faces (VT2 replay face close-ups, VT1 player select):
+	// small 3D triangles facing the camera have nearly constant depth (spread ~1e-5..2e-4). With
+	// the 1e-4 tolerance alone they were squeezed and moved out of place. Only exactly constant
+	// depth counts as 2D.
+	if (!exactDepth)
+		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;
 }

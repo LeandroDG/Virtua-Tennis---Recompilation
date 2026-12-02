@@ -260,7 +260,7 @@ void gui_settings_video()
 		{
 			// config::Widescreen is overridden while a game runs (aot_boot.cpp): use the mode option
 			extern int aot_ws_mode();
-			const char *modes[] { T("Off (4:3)"), T("Native 16:9"), T("Flycast widescreen") };
+			const char *modes[] { T("Off (4:3)"), T("Native widescreen"), T("Flycast widescreen") };
 			const int mode = aot_ws_mode();
 			ImGui::PushItemWidth(ImGui::CalcItemWidth() / 2);
 			if (ImGui::BeginCombo(T("Widescreen mode"), modes[mode]))
@@ -277,7 +277,7 @@ void gui_settings_video()
 			ImGui::PopItemWidth();
 			ImGui::SameLine();
 			ShowHelpMarker(T("Off: the original 4:3 picture.\n"
-					"Native 16:9 (recommended): the game cameras render a real wide view (net, players, umpires and crowd included) while the scoreboard keeps its 4:3 proportions.\n"
+					"Native widescreen (recommended): the game cameras render a real wide view shaped like your window or screen (16:9, 16:10, ultrawide), net, players, umpires and crowd included, while the scoreboard keeps its 4:3 proportions.\n"
 					"Flycast widescreen: Flycast's generic hack. It draws what the game leaves outside the 4:3 picture, so objects may pop in or be missing at the sides.\n"
 					"Takes effect the next time the game starts."));
 		}

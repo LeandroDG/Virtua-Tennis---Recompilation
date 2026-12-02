@@ -107,6 +107,33 @@ vec2 lowToFull(vec2 q)
 	return floor((q + 0.5) * pc.misc.x) + 0.5;
 }
 
+// Light let through by the net along a ray towards the light (1: no net crossed). Its texture's
+// alpha is the thread (1) or a hole (0), read at the mip level of the footprint (view-space size of
+// a pixel at the receiver). hit: whether the ray crossed the net at all.
+float netTransmission(vec3 origin, vec3 L, float tMax, float footprint, out bool hit)
+{
+	hit = false;
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullOpaqueEXT, 0xFF, origin, 0.02, L, tMax);
+	float transmitted = 1.0;
+	while (rayQueryProceedEXT(rq))
+		if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
+		{
+			hit = true;
+			if (pc.misc.y > 0.0)
+			{
+				int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+				vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+				vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
+				float lod = log2(max(footprint * pc.misc.y, 1.0));
+				transmitted *= 1.0 - 0.9 * textureLod(netTex, uv, lod).a;
+			}
+			else
+				transmitted *= 0.6;
+		}
+	return transmitted;
+}
+
 #if BLUR_PASS == 0
 // Closest hit distance along a ray, or -1
 float traceClosest(vec3 origin, vec3 dir, float tMax)
@@ -199,7 +226,7 @@ void main()
 	}
 	vec3 mul = vec3(1.0);
 	vec3 add = vec3(0.0);
-	float netShadow = 1.0;	// alpha of MulColor: not blurred by pass 2
+	float netStrength = 0.0;	// alpha of MulColor, see the net above
 
 	// Sun shadow. The game lights its models with ambient + max(0, n.l) (see aot_rt_capture.h):
 	// a point in shadow only keeps the ambient part. Horizontal surfaces get the full effect,
@@ -239,29 +266,12 @@ void main()
 		}
 		mul *= 1.0 - (1.0 - shadowed) * receiver * blocked / float(RAYS);
 
-		// The net: its texture's alpha is the thread (1) or a hole (0), filtered (mip level) over the
-		// pixel's footprint at the net so that the mesh doesn't alias. Kept apart (alpha) from the
-		// blurred factors so that its holes stay visible.
-		rayQueryEXT rq;
-		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullOpaqueEXT, 0xFF, shadowOrigin, 0.02, L, tMax);
-		float transmitted = 1.0;
-		while (rayQueryProceedEXT(rq))
-			if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
-			{
-				if (pc.misc.y > 0.0)
-				{
-					int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
-					vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-					vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
-					float t = rayQueryGetIntersectionTEXT(rq, false);
-					float foot = w * pc.pixToPvrX.x * pc.misc.x / pc.proj.x;
-					float lod = log2(max(foot * pc.misc.y, 1.0));
-					transmitted *= 1.0 - 0.9 * textureLod(netTex, uv, lod).a;
-				}
-				else
-					transmitted *= 0.6;
-			}
-		netShadow = 1.0 - (1.0 - shadowed) * receiver * (1.0 - transmitted);
+		// The net: traced again by pass 2 at full resolution where this ray crossed it (its mesh is
+		// finer than these pixels). Alpha: the shadow's strength there, 0 elsewhere.
+		bool netHit;
+		netTransmission(shadowOrigin, L, tMax, 1.0, netHit);
+		if (netHit)
+			netStrength = max((1.0 - shadowed) * receiver, 0.004);
 	}
 
 	// Ambient occlusion and one bounce of light: cosine-weighted rays over the hemisphere. Close
@@ -317,7 +327,7 @@ void main()
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
 	}
 
-	MulColor = vec4(mul, netShadow);
+	MulColor = vec4(mul, netStrength);
 	AddColor = vec4(add, 1.0);
 }
 #else
@@ -368,8 +378,20 @@ void main()
 		}
 	FragColor = vec4(weights > 0.05 ? sum / weights : closest, 1.0);
 #if BLUR_PASS == 1
-	// the net's shadow, sharp: the low-res pixel under this one
-	FragColor.rgb *= texelFetch(mulTex, ivec2(b), 0).a;
+	// The net's shadow, at full resolution, where a low-res neighbour's ray crossed the net
+	float strength = 0.0;
+	for (int y = -1; y <= 1; y++)
+		for (int x = -1; x <= 1; x++)
+			strength = max(strength, texelFetch(mulTex, ivec2(b) + ivec2(x, y), 0).a);
+	if (strength > 0.0 && pc.misc.z < 0.99)
+	{
+		vec3 L = normalize(pc.light.xyz);
+		vec3 n = onGround ? pc.up.xyz : vec3(0.0);
+		vec3 origin = P + (onGround ? n * (0.03 + 0.0003 * w) : -normalize(P) * (0.3 + 0.002 * w));
+		bool hit;
+		float t = netTransmission(origin, L, pc.misc.w, w * pc.pixToPvrX.x / pc.proj.x, hit);
+		FragColor.rgb *= 1.0 - strength * (1.0 - t);
+	}
 #endif
 }
 #endif

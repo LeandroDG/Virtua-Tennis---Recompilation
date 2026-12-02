@@ -101,6 +101,7 @@ Option<bool> FloatVMUs("rend.FloatVMUs");
 Option<bool> Rotate90("rend.Rotate90");
 Option<bool> PerStripSorting("rend.PerStripSorting");
 Option<bool> SmoothModels("rend.SmoothModels");
+Option<bool> SmoothCharacters("rend.SmoothCharacters");
 #ifdef __APPLE__
 Option<bool> DelayFrameSwapping("rend.DelayFrameSwapping", false);
 #else

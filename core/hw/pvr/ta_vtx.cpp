@@ -1378,12 +1378,6 @@ static std::vector<ModelSmoothDraw> modelDraws;
 
 static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, rend_context& ctx, bool primRestart)
 {
-	if (!modelDraws.empty())
-	{
-		modelSmoothApply(ctx, modelDraws, ctx.global_param_op, previousPass.op_count, pass.op_count);
-		modelSmoothApply(ctx, modelDraws, ctx.global_param_pt, previousPass.pt_count, pass.pt_count);
-		modelSmoothApply(ctx, modelDraws, ctx.global_param_tr, previousPass.tr_count, pass.tr_count);
-	}
 	const bool perPixel = config::RendererType == RenderType::OpenGL_OIT
 			|| config::RendererType == RenderType::DirectX11_OIT
 			|| config::RendererType == RenderType::Vulkan_OIT;
@@ -1391,6 +1385,13 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 
 	smoothModels(ctx.global_param_op, previousPass.op_count, pass.op_count, ctx);
 	smoothModels(ctx.global_param_pt, previousPass.pt_count, pass.pt_count, ctx);
+	// after the ball rounding, which moves the ball's strips: the model pass then leaves them alone
+	if (!modelDraws.empty())
+	{
+		modelSmoothApply(ctx, modelDraws, ctx.global_param_op, previousPass.op_count, pass.op_count);
+		modelSmoothApply(ctx, modelDraws, ctx.global_param_pt, previousPass.pt_count, pass.pt_count);
+		modelSmoothApply(ctx, modelDraws, ctx.global_param_tr, previousPass.tr_count, pass.tr_count);
+	}
 
 	if (config::RenderResolution > 480 && !config::EmulateFramebuffer && config::FixUpscaleBleedingEdge)
 	{

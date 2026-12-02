@@ -217,6 +217,7 @@ struct PolySignature
 	u32 tsp;
 	u32 tcw = 0;			// 0: any texture
 	bool darkPacked = false;	// packed colours (PCW col type 0) that are dark only
+	bool dark = false;			// dark vertex colours only (any colour type)
 };
 std::vector<PolySignature> dropSignatures;
 bool dropBakedShadows = false;
@@ -245,6 +246,14 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 				for (u32 i = 0; i < count; i++)
 					sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
 				if (sum >= 64 * 3 * count)
+					return;
+			}
+			if (sig.dark)
+			{
+				u32 sum = 0;
+				for (u32 i = 0; i < count; i++)
+					sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
+				if (sum >= 32 * 3 * count)
 					return;
 			}
 			// skip the strip's vertices too
@@ -279,9 +288,14 @@ void aot_rt_frame(bool rayTracing, const void *key)
 		{ 0x941804c0, 0, true },
 		{ 0x38080440 }, { 0x6c1804c0 }, { 0x381804c0 },
 	};
-	// Virtua Tennis: player shadows
+	// Virtua Tennis: player shadows; projected shadows of the net posts, umpire chair, chairs and
+	// ball boys (black textured polygons on the ground; the same blendings with bright colours are
+	// other things)
 	static const std::vector<PolySignature> vt1Shadows {
 		{ 0x38880440 },
+		{ 0x3819a4db, 0, false, true }, { 0x3819a4e3, 0, false, true },
+		{ 0x381ca4db, 0, false, true }, { 0x381da4e3, 0, false, true },
+		{ 0x941804c0, 0, false, true }, { 0x6c9804c0, 0, false, true },
 	};
 	static bool init;
 	static const char *envList = getenv("VNBA_RT_DROP");

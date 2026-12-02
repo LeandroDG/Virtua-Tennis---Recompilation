@@ -1382,6 +1382,7 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 	{
 		modelSmoothApply(ctx, modelDraws, ctx.global_param_op, previousPass.op_count, pass.op_count);
 		modelSmoothApply(ctx, modelDraws, ctx.global_param_pt, previousPass.pt_count, pass.pt_count);
+		modelSmoothApply(ctx, modelDraws, ctx.global_param_tr, previousPass.tr_count, pass.tr_count);
 	}
 	const bool perPixel = config::RendererType == RenderType::OpenGL_OIT
 			|| config::RendererType == RenderType::DirectX11_OIT

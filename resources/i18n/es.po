@@ -2967,6 +2967,12 @@ msgstr "Modo 16:9 nativo: la cámara del juego genera la vista panorámica compl
 msgid "Antialiasing (FXAA)"
 msgstr "Antialiasing (FXAA)"
 
+msgid "Hide arcade HUD"
+msgstr "Ocultar textos de arcade"
+
+msgid "Hides the arcade cabinet texts drawn over the game: FREE PLAY, PRESS START BUTTON and the credits.\nThe scoreboard, the power meter and the menus are not affected."
+msgstr "Oculta los textos del mueble arcade que se dibujan sobre el juego: FREE PLAY, PRESS START BUTTON y los créditos.\nEl marcador, la barra de potencia y los menús no se ven afectados."
+
 msgid "Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nFor the best quality also raise the Internal Resolution above your screen resolution (supersampling)."
 msgstr "Suaviza los bordes dentados al dibujar la imagen en pantalla. Disponible con DirectX 11 y OpenGL.\nPara la mejor calidad, sube también la Resolución interna por encima de la de tu pantalla (supermuestreo)."
 

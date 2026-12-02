@@ -53,6 +53,8 @@ Desktop Mode, then add `VirtuaTennis.sh` to Steam as a non-Steam game. See `READ
   the edges) while the HUD and the menus keep their 4:3 proportions. The title screen is stretched,
   the other 2D screens are pillarboxed with stretched edge pixels.
 * FXAA antialiasing (DirectX 11 / OpenGL) on top of supersampling (internal resolution).
+* Optional *Hide arcade HUD* (Video settings, off by default): removes the cabinet texts drawn over the game
+  (FREE PLAY, PRESS START BUTTON, credits) in both games; the scoreboard, power meter and menus stay.
 * Built-in cheats (in-game menu → Cheats, off by default):
   * *Rival can't score*: the secret rivals (Master in Virtua Tennis, King in Virtua Tennis 2) appear when the
     Arcade mode is cleared on Normal without losing a game and without continues; this cheat makes that easy.

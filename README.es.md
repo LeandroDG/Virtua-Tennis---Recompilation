@@ -53,6 +53,9 @@ añade `VirtuaTennis.sh` a Steam como juego que no es de Steam. Más detalles en
   visibles en los bordes) y el marcador y los menús mantienen sus proporciones 4:3. La pantalla de título se
   estira; el resto de pantallas 2D se muestran con bandas rellenas con los píxeles del borde.
 * Antialiasing FXAA (DirectX 11 / OpenGL) además de supermuestreo (resolución interna).
+* Opción *Ocultar textos de arcade* (ajustes de Vídeo, desactivada por defecto): quita los textos del mueble que
+  se dibujan sobre el juego (FREE PLAY, PRESS START BUTTON, créditos) en ambos juegos; el marcador, la barra
+  de potencia y los menús se mantienen.
 * Trucos integrados (menú del juego → Trucos, desactivados por defecto):
   * *El rival no puede puntuar*: los rivales secretos (Master en Virtua Tennis, King en Virtua Tennis 2)
     aparecen al terminar el modo Arcade en Normal sin perder ningún juego y sin continuar; este truco lo hace fácil.

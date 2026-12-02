@@ -646,6 +646,10 @@ bool VulkanContext::InitDevice()
 	    quadDrawer = std::make_unique<QuadDrawer>();
 	    quadRotatePipeline = std::make_unique<QuadPipeline>(true, true);
 	    quadRotateDrawer = std::make_unique<QuadDrawer>();
+#ifdef VNBA_PRODUCT
+	    quadDownsamplePipeline = std::make_unique<QuadPipeline>(true, false, true);
+	    quadDownsampleDrawer = std::make_unique<QuadDrawer>();
+#endif
 
 		vk::PhysicalDeviceProperties props = physicalDevice.getProperties();
 		driverName = (const char *)props.deviceName;
@@ -896,6 +900,10 @@ void VulkanContext::CreateSwapChain()
 	    quadDrawer->Init(quadPipeline.get());
 	    quadRotatePipeline->Init(shaderManager.get(), *renderPass, 0);
 	    quadRotateDrawer->Init(quadRotatePipeline.get());
+#ifdef VNBA_PRODUCT
+	    quadDownsamplePipeline->Init(shaderManager.get(), *renderPass, 0);
+	    quadDownsampleDrawer->Init(quadDownsamplePipeline.get());
+#endif
 	    overlay->Init(quadPipelineWithAlpha.get());
 
 	    InitImgui();
@@ -1122,16 +1130,30 @@ void VulkanContext::DrawFrame(vk::ImageView imageView, const vk::Extent2D& exten
 	static const float scopeColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	CommandBufferDebugScope _(commandBuffer, "DrawFrame", scopeColor);
 
+	int dx = 0;
+	int dy = 0;
+	getWindowboxDimensions(width, height, aspectRatio, dx, dy, config::Rotate90);
+
+	vk::Viewport viewport(dx, dy, width - dx * 2, height - dy * 2);
+#ifdef VNBA_PRODUCT
+	// Supersampling: the frame is larger than the picture on screen, average each pixel's area
+	const float ratioX = (float)extent.width / (width - 2 * dx);
+	const float ratioY = (float)extent.height / (height - 2 * dy);
+	if (!config::Rotate90 && extent.width > 0 && extent.height > 0 && (ratioX > 1.05f || ratioY > 1.05f))
+	{
+		quadDownsamplePipeline->BindPipeline(commandBuffer);
+		commandBuffer.setViewport(0, viewport);
+		commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(dx, dy), vk::Extent2D(width - dx * 2, height - dy * 2)));
+		const float params[4] { 1.f / extent.width, 1.f / extent.height, std::max(ratioX, 1.f), std::max(ratioY, 1.f) };
+		quadDownsampleDrawer->Draw(commandBuffer, imageView, vtx, false, params);
+		return;
+	}
+#endif
 	if (config::Rotate90)
 		quadRotatePipeline->BindPipeline(commandBuffer);
 	else
 		quadPipeline->BindPipeline(commandBuffer);
 
-	int dx = 0;
-	int dy = 0;
-	getWindowboxDimensions(width, height, aspectRatio, dx, dy, config::Rotate90);
-	
-	vk::Viewport viewport(dx, dy, width - dx * 2, height - dy * 2);
 	commandBuffer.setViewport(0, viewport);
 	commandBuffer.setScissor(0, vk::Rect2D(vk::Offset2D(dx, dy), vk::Extent2D(width - dx * 2, height - dy * 2)));
 	if (config::Rotate90)
@@ -1258,6 +1280,10 @@ void VulkanContext::term()
 	quadPipelineWithAlpha.reset();
 	quadRotateDrawer.reset();
 	quadRotatePipeline.reset();
+#ifdef VNBA_PRODUCT
+	quadDownsampleDrawer.reset();
+	quadDownsamplePipeline.reset();
+#endif
 	shaderManager.reset();
 	descriptorPool.reset();
 	commandBuffers.clear();

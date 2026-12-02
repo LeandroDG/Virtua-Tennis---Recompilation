@@ -86,8 +86,8 @@ private:
 class QuadPipeline
 {
 public:
-	QuadPipeline(bool ignoreTexAlpha, bool rotate = false)
-		: rotate(rotate), ignoreTexAlpha(ignoreTexAlpha) {}
+	QuadPipeline(bool ignoreTexAlpha, bool rotate = false, bool downsample = false)
+		: rotate(rotate), ignoreTexAlpha(ignoreTexAlpha), downsample(downsample) {}
 	void Init(ShaderManager *shaderManager, vk::RenderPass renderPass, int subpass);
 	void Init(const QuadPipeline& other) { Init(other.shaderManager, other.renderPass, other.subpass); }
 	void Term() {
@@ -122,6 +122,7 @@ private:
 	ShaderManager *shaderManager = nullptr;
 	bool rotate;
 	bool ignoreTexAlpha;
+	bool downsample;	// box-filter downsample for supersampling (push constants: 1/size, ratio)
 };
 
 class QuadDrawer

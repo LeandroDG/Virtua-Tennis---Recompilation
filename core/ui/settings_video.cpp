@@ -19,6 +19,7 @@
 #include "settings.h"
 #include "gui.h"
 #include "wsi/context.h"
+#include "hw/sh4/aot/aot_rt_capture.h"
 
 enum RenderAPI {
 	OpenGL,
@@ -305,6 +306,11 @@ void gui_settings_video()
     		DisabledScope _(config::RendererType != RenderType::Vulkan);
     		OptionCheckbox(T("Ray-traced shadows"), config::RayTracing,
     				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Not available with Per Pixel transparent sorting. Restart the game after changing it."));
+    		DisabledScope _2(!config::RayTracing);
+    		OptionSlider(T("Ray tracing level"), config::RayTracingLevel, 0, aot_rt_level_count() - 1,
+    				T("Each level adds an effect to the previous one: 0 off (the game's own shadows), 1 sun shadows on the ground, 2 also on players and objects, 3 ambient occlusion, 4 bounce light. The Ray Tracing Mode key (F10) cycles them while playing."));
+    		ImGui::SameLine();
+    		ImGui::TextDisabled("%s", aot_rt_level_name(config::RayTracingLevel));
     	}
     	OptionCheckbox(T("Hide arcade HUD"), config::HideArcadeHud,
     			T("Hides the arcade cabinet texts drawn over the game: FREE PLAY, PRESS START BUTTON and the credits.\nThe scoreboard, the power meter and the menus are not affected."));

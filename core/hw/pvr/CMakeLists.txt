@@ -22,5 +22,6 @@ target_sources(${PROJECT_NAME} PRIVATE
         ta_structs.h
         ta_model_smooth.cpp
         ta_model_smooth.h
+        ta_smooth.cpp
         ta_util.cpp
         ta_vtx.cpp)

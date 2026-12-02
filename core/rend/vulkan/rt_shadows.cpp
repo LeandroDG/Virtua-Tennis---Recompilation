@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <map>
 #include <memory>
 
 static const char RTVertexShader[] = R"(#version 450
@@ -55,8 +56,9 @@ layout (push_constant) uniform pushBlock
 	vec4 proj;			// fx, fy, cx, cy
 	vec4 light;			// xyz: direction towards the light, w: shadow strength on non-horizontal surfaces
 	vec4 up;			// world up direction, w = 1 if known
-	vec4 misc;			// x: full-res pixels per low-res pixel, y: 1 if the net texture is bound, z: game ambient, w: shadow ray length
+	vec4 misc;			// x: full-res pixels per low-res pixel, y: net texture texels per unit (0: no net texture), z: game ambient, w: shadow ray length
 	vec4 fx;			// x/y: horizontal receiver smoothstep on dot(normal, up), z: AO strength, w: bounce strength
+	vec4 ground;		// x: height of the court's top layer along up, y: depth of the layers below it, z: 1 if known
 } pc;
 
 #if BLUR_PASS == 0
@@ -82,6 +84,21 @@ vec3 viewAt(vec2 pix, float w)
 	vec3 h = vec3(pix, 1.0);
 	vec2 pvr = vec2(dot(pc.pixToPvrX.xyz, h), dot(pc.pixToPvrY.xyz, h));
 	return vec3((pvr - pc.proj.zw) * w / pc.proj.xy, w);
+}
+
+// The court is drawn in layers a few cm apart (court lines lie under the court surface and still
+// show on top): points of those layers are moved onto the top layer along their view ray, so that
+// they reproject to the same pixel. Returns true for points on the ground.
+bool snapGround(inout vec3 P)
+{
+	if (pc.ground.z == 0.0)
+		return false;
+	float h = dot(P, pc.up.xyz);
+	float d = h - pc.ground.x;
+	if (d <= -pc.ground.y || d >= 0.08 || h >= 0.0)
+		return false;
+	P *= pc.ground.x / h;
+	return true;
 }
 
 // Full-res pixel centre sampled by low-res pixel q
@@ -139,6 +156,8 @@ void main()
 	vec3 n = normalize(cross(dx, dy));
 	if (dot(n, P) > 0.0)
 		n = -n;
+	const bool onGround = snapGround(P);
+	w = P.z;
 	vec3 origin = P + n * (0.3 + 0.002 * w);
 	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	uvec2 ic = uvec2(lc) & 3u;
@@ -171,6 +190,12 @@ void main()
 		horizontal = smoothstep(pc.fx.x, pc.fx.y, bestUp);
 		if (horizontal > 0.0)
 			n = bestN;
+		if (onGround)
+		{
+			// (the depth steps between the layers would tilt the normal)
+			horizontal = 1.0;
+			n = pc.up.xyz;
+		}
 	}
 	vec3 mul = vec3(1.0);
 	vec3 add = vec3(0.0);
@@ -214,9 +239,9 @@ void main()
 		}
 		mul *= 1.0 - (1.0 - shadowed) * receiver * blocked / float(RAYS);
 
-		// The net: one ray through the centre of the light, no rotation pattern, so that pass 2
-		// can keep its holes sharp (it isn't blurred, see netShadow). Its texture's alpha is the
-		// thread (1) or a hole (0).
+		// The net: its texture's alpha is the thread (1) or a hole (0), filtered (mip level) over the
+		// pixel's footprint at the net so that the mesh doesn't alias. Kept apart (alpha) from the
+		// blurred factors so that its holes stay visible.
 		rayQueryEXT rq;
 		rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullOpaqueEXT, 0xFF, shadowOrigin, 0.02, L, tMax);
 		float transmitted = 1.0;
@@ -228,7 +253,10 @@ void main()
 					int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
 					vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
 					vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
-					transmitted *= 1.0 - smoothstep(0.3, 0.7, textureLod(netTex, uv, 0.0).a);
+					float t = rayQueryGetIntersectionTEXT(rq, false);
+					float foot = w * pc.pixToPvrX.x * pc.misc.x / pc.proj.x;
+					float lod = log2(max(foot * pc.misc.y, 1.0));
+					transmitted *= 1.0 - 0.9 * textureLod(netTex, uv, lod).a;
 				}
 				else
 					transmitted *= 0.6;
@@ -303,26 +331,42 @@ void main()
 	FragColor = vec4(BLUR_PASS == 1 ? 1.0 : 0.0);
 	if (w == 0.0)
 		return;
+	vec3 P = viewAt(c, w);
+	const bool onGround = snapGround(P);
+	w = P.z;
 	vec2 b = floor(c / pc.misc.x);
 	vec3 sum = vec3(0.0);
 	float weights = 0.0;
+	// fallback: the closest sample in depth
+	vec3 closest = FragColor.rgb;
+	float closestDist = 1e30;
 	for (int y = -2; y <= 2; y++)
 		for (int x = -2; x <= 2; x++)
 		{
 			vec2 q = b + vec2(x, y);
 			vec2 fq = lowToFull(q);
 			float wq = wAt(fq);
+			if (wq == 0.0)
+				continue;
+			vec3 Pq = viewAt(fq, wq);
+			const bool qOnGround = snapGround(Pq);
 			float box = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
-			float k = wq == 0.0 ? 0.0 : box * clamp(1.0 - abs(wq - w) / (0.02 * w), 0.0, 1.0);
+			// both on the ground plane: same surface
+			float k = onGround && qOnGround ? box : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
 #if BLUR_PASS == 1
-			sum += texelFetch(mulTex, ivec2(q), 0).rgb * k;
+			vec3 v = texelFetch(mulTex, ivec2(q), 0).rgb;
 #else
-			sum += texelFetch(addTex, ivec2(q), 0).rgb * k;
+			vec3 v = texelFetch(addTex, ivec2(q), 0).rgb;
 #endif
+			sum += v * k;
 			weights += k;
+			if (abs(x) <= 1 && abs(y) <= 1 && abs(Pq.z - w) < closestDist)
+			{
+				closestDist = abs(Pq.z - w);
+				closest = v;
+			}
 		}
-	if (weights > 0.0)
-		FragColor = vec4(sum / weights, 1.0);
+	FragColor = vec4(weights > 0.05 ? sum / weights : closest, 1.0);
 #if BLUR_PASS == 1
 	// the net's shadow, sharp: the low-res pixel under this one
 	FragColor.rgb *= texelFetch(mulTex, ivec2(b), 0).a;
@@ -340,6 +384,7 @@ struct RTPushConstants
 	float up[4];
 	float misc[4];
 	float fx[4];
+	float ground[4];
 };
 
 static constexpr u32 DescSetCount = 16;
@@ -598,8 +643,8 @@ bool VulkanRTShadows::init()
 				vk::SamplerAddressMode::eClampToEdge, 0.f, false, 1.f, false, vk::CompareOp::eNever, 0.f, 0.f,
 				vk::BorderColor::eFloatOpaqueBlack));
 		netSampler = device.createSamplerUnique(vk::SamplerCreateInfo(vk::SamplerCreateFlags(), vk::Filter::eLinear, vk::Filter::eLinear,
-				vk::SamplerMipmapMode::eNearest, vk::SamplerAddressMode::eRepeat, vk::SamplerAddressMode::eRepeat,
-				vk::SamplerAddressMode::eRepeat, 0.f, false, 1.f, false, vk::CompareOp::eNever, 0.f, 0.f,
+				vk::SamplerMipmapMode::eLinear, vk::SamplerAddressMode::eRepeat, vk::SamplerAddressMode::eRepeat,
+				vk::SamplerAddressMode::eRepeat, 0.f, false, 1.f, false, vk::CompareOp::eNever, 0.f, VK_LOD_CLAMP_NONE,
 				vk::BorderColor::eFloatOpaqueBlack));
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
@@ -758,6 +803,92 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	for (const PolyParam& pp : ctx.global_param_op)
 		if (!isOverlayProp(pp))
 			addTriangles(pp);
+	// The court's layers: flat horizontal triangles below the camera, area per 0.1 unit of height.
+	// The dominant height and the layers within 1 unit of it are the court (lines lie ~2 cm under
+	// its surface); the lower layers are left out of the casters and their pixels are moved onto
+	// the top layer by the shaders (snapGround).
+	float groundTop = 0.f, groundLow = 0.f;
+	bool groundValid = false;
+	glm::vec3 upDir(cam.up[0], cam.up[1], cam.up[2]);
+	auto vertexAt = [&](u32 v) { return glm::vec3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]); };
+	// the estimated up direction is ~1 deg off: over a 20 m court that's more than the layers'
+	// spacing. Refined with the area-weighted normal of the nearly horizontal triangles below.
+	if (cam.upValid && cam.upAgreeing >= 8)
+	{
+		glm::vec3 sum(0.f);
+		for (size_t i = 0; i + 2 < indices.size(); i += 3)
+		{
+			const glm::vec3 p0 = vertexAt(indices[i]), p1 = vertexAt(indices[i + 1]), p2 = vertexAt(indices[i + 2]);
+			glm::vec3 nrm = glm::cross(p1 - p0, p2 - p0);
+			const float len = glm::length(nrm);
+			if (len < 1e-4f || glm::dot(p0, upDir) > -3.f)
+				continue;
+			if (glm::dot(nrm, upDir) < 0.f)
+				nrm = -nrm;
+			if (glm::dot(nrm / len, upDir) > 0.99f)
+				sum += nrm;	// (length = 2 x area)
+		}
+		if (glm::length(sum) > 1.f)
+			upDir = glm::normalize(sum);
+	}
+	auto flatHeight = [&](u32 a, u32 b, u32 c, float& h, float& area) {
+		const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
+		const glm::vec3 nrm = glm::cross(p1 - p0, p2 - p0);
+		const float len = glm::length(nrm);
+		if (len < 1e-4f || std::abs(glm::dot(nrm / len, upDir)) < 0.995f)
+			return false;
+		const float h0 = glm::dot(p0, upDir), h1 = glm::dot(p1, upDir), h2 = glm::dot(p2, upDir);
+		if (std::max({ h0, h1, h2 }) - std::min({ h0, h1, h2 }) > 0.05f || h0 > -3.f)
+			return false;
+		h = (h0 + h1 + h2) / 3.f;
+		area = len / 2.f;
+		return true;
+	};
+	if (cam.upValid && cam.upAgreeing >= 8)
+	{
+		std::map<int, float> layers;
+		for (size_t i = 0; i + 2 < indices.size(); i += 3)
+		{
+			float h, area;
+			if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area))
+				layers[(int)std::floor(h / 0.1f)] += area;
+		}
+		int dominant = 0;
+		float dominantArea = 0.f;
+		for (const auto& [bin, area] : layers)
+			if (area > dominantArea)
+			{
+				dominantArea = area;
+				dominant = bin;
+			}
+		if (dominantArea > 200.f)	// ~2 m2
+		{
+			int top = dominant, low = dominant;
+			for (const auto& [bin, area] : layers)
+				if (std::abs(bin - dominant) <= 10 && area > dominantArea * 0.002f)
+				{
+					top = std::max(top, bin);
+					low = std::min(low, bin);
+				}
+			groundTop = (top + 0.5f) * 0.1f;
+			groundLow = low * 0.1f;
+			groundValid = true;
+			// drop the lower layers' triangles
+			size_t out = 0;
+			for (size_t i = 0; i + 2 < indices.size(); i += 3)
+			{
+				float h, area;
+				if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area) && h < groundTop - 0.1f && h > groundLow - 0.05f)
+					continue;
+				indices[out++] = indices[i];
+				indices[out++] = indices[i + 1];
+				indices[out++] = indices[i + 2];
+			}
+			indices.resize(out);
+			if (indices.empty())
+				return;
+		}
+	}
 	const u32 opaqueTris = (u32)(indices.size() / 3);
 	translucentRanges(ctx, -1, trRanges);
 	for (const TranslucentRange& r : trRanges)
@@ -789,6 +920,24 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	{
 		netUVs.push_back(ctx.verts[indices[i]].u);
 		netUVs.push_back(ctx.verts[indices[i]].v);
+	}
+	// the net texture's density: texels per unit
+	float netTexelsPerUnit = 0.f;
+	if (netTexture != nullptr && netUVs.size() >= 6)
+	{
+		double uvArea = 0, worldArea = 0;
+		for (size_t t = 0; t + 2 < netUVs.size() / 2; t += 3)
+		{
+			const glm::vec3 p0 = vertexAt(indices[opaqueTris * 3 + t]);
+			const glm::vec3 p1 = vertexAt(indices[opaqueTris * 3 + t + 1]);
+			const glm::vec3 p2 = vertexAt(indices[opaqueTris * 3 + t + 2]);
+			worldArea += glm::length(glm::cross(p1 - p0, p2 - p0));
+			const float *uv = &netUVs[t * 2];
+			uvArea += std::abs((uv[2] - uv[0]) * (uv[5] - uv[1]) - (uv[4] - uv[0]) * (uv[3] - uv[1]))
+					* netTexture->width * netTexture->height;
+		}
+		if (worldArea > 0)
+			netTexelsPerUnit = (float)std::sqrt(uvArea / worldArea);
 	}
 	if (netUVs.empty())
 		netUVs.resize(2);
@@ -937,7 +1086,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// backdrop could pass for the ground)
 	pc.up[3] = cam.upValid && cam.upAgreeing >= 8 ? 1.f : 0.f;
 	pc.misc[0] = scale;
-	pc.misc[1] = netTexture != nullptr ? 1.f : 0.f;
+	pc.misc[1] = netTexture != nullptr ? std::max(netTexelsPerUnit, 0.01f) : 0.f;
 	// the game's ambient level sets how dark a shadow is (1: no directional light, no shadows)
 	pc.misc[2] = (effects & 1) ? std::clamp(cam.ambient, 0.f, 1.f) : 1.f;
 	// Shadow rays stop after ~15 m: players, chairs, the net and the umpire chair cast shadows, the
@@ -947,6 +1096,14 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	pc.fx[0] = 0.95f; pc.fx[1] = 0.99f;
 	pc.fx[2] = (effects & 4) ? 0.5f : 0.f;				// ambient occlusion
 	pc.fx[3] = readsColor && (effects & 8) ? 0.35f : 0.f;	// bounce light
+	pc.ground[0] = groundTop;
+	pc.ground[1] = groundTop - groundLow + 0.1f;
+	pc.ground[2] = groundValid ? 1.f : 0.f;
+	if (groundValid)
+	{
+		pc.up[0] = upDir.x; pc.up[1] = upDir.y; pc.up[2] = upDir.z;
+	}
+	pc.ground[3] = 0.f;
 
 	// The color is read by pass 1
 	const vk::ImageSubresourceRange colorRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1);

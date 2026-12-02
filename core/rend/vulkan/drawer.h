@@ -264,7 +264,8 @@ protected:
 	// VulkanSSAO) and SplitForSSAO() continues with the second half after the opaque geometry
 	virtual bool SplitForSSAO() { return false; }
 	// The depth buffer must be readable
-	static bool PostOpaquePassWanted() { return config::SSAO || config::RayTracing; }
+	// (ray tracing: not on GPUs without ray queries, where it's off)
+	static bool PostOpaquePassWanted() { return config::SSAO || (config::RayTracing && VulkanContext::Instance()->SupportsRayQuery()); }
 	// colorImage: the color attachment if it can be sampled (ray-traced bounce light)
 	void resumeAfterSSAO(bool applyAO, vk::RenderPass after, vk::Framebuffer framebuffer, vk::Image colorImage, vk::ImageView colorView,
 			vk::ImageView depthView, const vk::Extent2D& extent)

@@ -110,13 +110,15 @@ vec3 viewAt(vec2 pix, float w)
 // The court is drawn in layers a few cm apart (court lines lie under the court surface and still
 // show on top): points of those layers are moved onto the top layer along their view ray, so that
 // they reproject to the same pixel. Returns true for points on the ground.
+// Raised court lines rise less than GROUND_BAND above the top layer.
+const float GROUND_BAND = 0.08;
 bool snapGround(inout vec3 P)
 {
 	if (pc.ground.z == 0.0)
 		return false;
 	float h = dot(P, pc.up.xyz);
 	float d = h - pc.ground.x;
-	if (d <= -pc.ground.y || d >= 0.08 || h >= 0.0)
+	if (d <= -pc.ground.y || d >= GROUND_BAND || h >= 0.0)
 		return false;
 	P *= pc.ground.x / h;
 	return true;
@@ -279,7 +281,7 @@ void main()
 	vec2 c = lowToFull(lc);
 	float w = wAt(c);
 	MulColor = vec4(1.0);
-	AddColor = vec4(0.0, 0.0, 0.0, 1.0);
+	AddColor = vec4(0.0);
 	const float bayerJitter[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	const float jitter = (bayerJitter[(uint(lc.y) & 3u) * 4u + (uint(lc.x) & 3u)] + 0.5) / 16.0;
 	if (w == 0.0 || w > 3000.0)
@@ -304,6 +306,9 @@ void main()
 	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	uvec2 ic = uvec2(lc) & 3u;
 	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0;
+	// AO and contact rays: a random rotation per pixel. With the 16 phases of the pattern above, thin
+	// legs were only hit along a few fixed directions: radial streaks on the ground around them
+	float rotAO = 6.2831853 * fract(sin(dot(lc, vec2(12.9898, 78.233))) * 43758.5453);
 	// horizontal surfaces: court, ground, seats (none until the up direction is known, e.g. right
 	// after a scene change)
 	float horizontal = 0.0;
@@ -433,17 +438,21 @@ void main()
 		float occlusion = 0.0;
 		float contact = 0.0;
 		vec3 bounce = vec3(0.0);
+		// Hits on the court itself (its layers, raised lines) don't occlude the ground: only what
+		// rises above GROUND_BAND does. (A larger margin left a light ring around the feet: the
+		// grazing contact rays below reach that height only ~0.85 units away from a shoe.)
+		const float minHitHeight = GROUND_BAND + 0.02;
 		// from just above the ground, like the shadow rays (under a shoe sole the gap is small)
 		vec3 aoOrigin = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
 		for (int i = 0; i < RAYS; i++)
 		{
 			float r = sqrt((float(i) + 0.5) / float(RAYS));
-			float a = rot + float(i) * 2.3999632;
+			float a = rotAO + float(i) * 2.3999632;
 			vec3 dir = normalize((t1 * cos(a) + t2 * sin(a)) * r + n * sqrt(1.0 - r * r));
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
 			if (t < 0.0)
 				continue;
-			if (horizontal == 0.0 || dot(aoOrigin + dir * t - P, n) > 0.3)
+			if (horizontal == 0.0 || dot(aoOrigin + dir * t - P, n) > minHitHeight)
 				occlusion += max(1.0 - t / aoRadius, 0.0);
 			vec3 hitColor;
 			if (pc.fx.w > 0.0 && colorAt(aoOrigin + dir * t, hitColor))
@@ -460,11 +469,10 @@ void main()
 			const int CONTACT_RAYS = 16;	// (fewer show as spokes around thin legs)
 			for (int i = 0; i < CONTACT_RAYS; i++)
 			{
-				float a = rot + float(i) * (6.2831853 / float(CONTACT_RAYS));
+				float a = rotAO + float(i) * (6.2831853 / float(CONTACT_RAYS));
 				vec3 dir = normalize(t1 * cos(a) + t2 * sin(a) + n * 0.36);
 				float t = traceClosest(aoOrigin, dir, contactRadius);
-				// (not what barely rises from the ground: raised court lines)
-				if (t > 0.0 && dot(aoOrigin + dir * t - P, n) > 0.3)
+				if (t > 0.0 && dot(aoOrigin + dir * t - P, n) > minHitHeight)
 					contact += 1.0 - t / contactRadius;
 			}
 			mul *= 1.0 - min(pc.fx.z * 1.8, 0.9) * horizontal * min(contact / float(CONTACT_RAYS) * 2.0, 1.0);
@@ -554,7 +562,8 @@ void main()
 			netStrength = max(netStrength, 0.004);
 	}
 	MulColor = vec4(mul, netStrength);
-	AddColor = vec4(add + beamLight, 1.0);
+	// alpha: whether this is a horizontal receiver, for pass 2
+	AddColor = vec4(add + beamLight, horizontal);
 }
 #else
 // Pass 2: full-res depth-aware upsample over 5x5 low-res pixels, weights (0.5, 1, 1, 1, 0.5) per
@@ -576,6 +585,26 @@ void main()
 	vec3 P = viewAt(c, w);
 	const bool onGround = snapGround(P);
 	w = P.z;
+	// Whether this pixel is a horizontal receiver (the ground), like pass 1 decides it: the most
+	// horizontal of the normals from its four pairs of neighbours
+	float horizontal = onGround ? 1.0 : 0.0;
+	if (!onGround && pc.up.w > 0.0)
+	{
+		vec3 Pc = viewAt(c, wAt(c));
+		float wr = wAt(c + vec2(1, 0)), wl = wAt(c - vec2(1, 0));
+		float wd = wAt(c + vec2(0, 1)), wu = wAt(c - vec2(0, 1));
+		vec3 xs[2] = vec3[2](viewAt(c + vec2(1, 0), wr) - Pc, Pc - viewAt(c - vec2(1, 0), wl));
+		vec3 ys[2] = vec3[2](viewAt(c + vec2(0, 1), wd) - Pc, Pc - viewAt(c - vec2(0, 1), wu));
+		float bestUp = -1.0;
+		for (int i = 0; i < 2; i++)
+			for (int j = 0; j < 2; j++)
+				if ((i == 0 ? wr : wl) != 0.0 && (j == 0 ? wd : wu) != 0.0)
+				{
+					vec3 m = normalize(cross(xs[i], ys[j]));
+					bestUp = max(bestUp, abs(dot(m, pc.up.xyz)));
+				}
+		horizontal = smoothstep(pc.fx.x, pc.fx.y, bestUp);
+	}
 	vec2 b = floor(c / pc.misc.x);
 	vec3 sum = vec3(0.0);
 	float weights = 0.0;
@@ -594,9 +623,13 @@ void main()
 			const bool qOnGround = snapGround(Pq);
 			float box = (abs(x) == 2 ? 0.5 : 1.0) * (abs(y) == 2 ? 0.5 : 1.0);
 			// both on the ground plane: same surface
-			// The ground only takes ground samples: next to a shoe, the shoe's samples (at about the
-			// same depth, less shadowed as an upright surface) would leave a light halo around the feet
-			float k = onGround ? (qOnGround ? box : 0.0) : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
+			float k = onGround && qOnGround ? box : box * clamp(1.0 - abs(Pq.z - w) / (0.02 * w), 0.0, 1.0);
+			// Only samples that pass 1 classed the same way (horizontal or not, AddColor's alpha): at
+			// the foot of a shoe, a chair leg or a post, the ground's samples next to the object get
+			// partly its normal and almost no shadow, a light rim around everything standing on the
+			// grass. (The ground plane, when found, classes them by height instead.)
+			if (!(onGround && qOnGround))
+				k *= clamp(1.0 - 2.0 * abs(texelFetch(addTex, ivec2(q), 0).a - horizontal), 0.0, 1.0);
 #if BLUR_PASS == 1
 			vec3 v = texelFetch(mulTex, ivec2(q), 0).rgb;
 #else
@@ -669,7 +702,7 @@ bool VulkanRTShadows::active()
 		gameId = aot_game_id();
 		supported = aot_rt_enable(true);
 	}
-	return supported;
+	return supported && aot_rt_mode_on();
 }
 
 namespace {
@@ -949,19 +982,6 @@ void VulkanRTShadows::createShadowImages(u32 width, u32 height)
 }
 
 namespace {
-// Effects (VNBA_RT_FX=bitmask overrides, for comparisons): 1 sun shadows on the ground, 2 sun
-// shadows on players and objects, 4 ambient occlusion, 8 bounce light
-u32 rtEffects()
-{
-	static u32 effects = [] {
-		const char *v = getenv("VNBA_RT_FX");
-		return v != nullptr ? (u32)strtoul(v, nullptr, 0) : 0x0fu;
-	}();
-	return effects;
-}
-}
-
-namespace {
 // Everything a frame's acceleration structures use, released when the frame is done
 struct RTFrameResources : public Deletable
 {
@@ -1069,18 +1089,26 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		if (!isOverlayProp(pp) && !aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
 			addTriangles(pp);
 	// The court's layers: flat horizontal triangles below the camera, area per 0.1 unit of height.
-	// The dominant height and the layers within 1 unit of it are the court (lines lie ~2 cm under
-	// its surface); the lower layers are left out of the casters and their pixels are moved onto
-	// the top layer by the shaders (snapGround).
+	// The dominant height is the court's surface, the layers up to 1 unit under it are the court too
+	// (lines lie ~2 cm under its surface); the lower layers are left out of the casters and their
+	// pixels are moved onto the top layer by the shaders (snapGround).
 	float groundTop = 0.f, groundLow = 0.f;
 	bool groundValid = false;
 	glm::vec3 upDir(cam.up[0], cam.up[1], cam.up[2]);
 	auto vertexAt = [&](u32 v) { return glm::vec3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]); };
-	// the estimated up direction is ~1 deg off: over a 20 m court that's more than the layers'
-	// spacing. Refined with the area-weighted normal of the nearly horizontal triangles below.
+	// The estimated up direction is ~1 deg off: over a 20 m court that's more than the layers'
+	// spacing. The court isn't even parallel to the other flat surfaces (VT1: the stands' steps are
+	// ~0.5 deg off it), so an average of them won't do: the court is the plane with the largest area
+	// of nearly horizontal triangles below the camera, and its normal is the up direction. (Averaged,
+	// the court's triangles weren't flat enough for the layers below and a step of the stands, out of
+	// view, could pass for the ground, with a different one from frame to frame: the pixels of upright
+	// surfaces at its height, e.g. a band across the umpire chair's box, were taken for the ground.)
+	float groundPlaneH = 0.f;
+	bool groundPlane = false;
 	if (cam.upValid && cam.upAgreeing >= 8)
 	{
-		glm::vec3 sum(0.f);
+		struct Flat { glm::vec3 n; float d, area; size_t i; };
+		std::vector<Flat> flats;
 		for (size_t i = 0; i + 2 < indices.size(); i += 3)
 		{
 			const glm::vec3 p0 = vertexAt(indices[i]), p1 = vertexAt(indices[i + 1]), p2 = vertexAt(indices[i + 2]);
@@ -1090,11 +1118,50 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				continue;
 			if (glm::dot(nrm, upDir) < 0.f)
 				nrm = -nrm;
-			if (glm::dot(nrm / len, upDir) > 0.99f)
-				sum += nrm;	// (length = 2 x area)
+			nrm /= len;
+			if (glm::dot(nrm, upDir) > 0.99f)
+				flats.push_back({ nrm, glm::dot(nrm, (p0 + p1 + p2) / 3.f), len / 2.f, i });
 		}
-		if (glm::length(sum) > 1.f)
-			upDir = glm::normalize(sum);
+		// candidate planes: the largest triangles'; a triangle is on a plane when its vertices are
+		// within 3 cm of it
+		std::vector<size_t> seeds(flats.size());
+		for (size_t k = 0; k < seeds.size(); k++)
+			seeds[k] = k;
+		const size_t seedCount = std::min<size_t>(seeds.size(), 64);
+		std::partial_sort(seeds.begin(), seeds.begin() + seedCount, seeds.end(),
+				[&](size_t a, size_t b) { return flats[a].area > flats[b].area; });
+		float bestArea = 0.f;
+		glm::vec3 bestSum(0.f);
+		for (size_t s = 0; s < seedCount; s++)
+		{
+			const Flat& seed = flats[seeds[s]];
+			float area = 0.f;
+			glm::vec3 sum(0.f);
+			for (const Flat& f : flats)
+			{
+				if (glm::dot(f.n, seed.n) < 0.9995f)
+					continue;
+				bool on = true;
+				for (int k = 0; k < 3 && on; k++)
+					on = std::abs(glm::dot(seed.n, vertexAt(indices[f.i + k])) - seed.d) < 0.3f;
+				if (on)
+				{
+					area += f.area;
+					sum += f.n * f.area;
+				}
+			}
+			if (area > bestArea)
+			{
+				bestArea = area;
+				bestSum = sum;
+				groundPlaneH = seed.d;
+			}
+		}
+		if (bestArea > 200.f)	// ~2 m2
+		{
+			upDir = glm::normalize(bestSum);
+			groundPlane = true;
+		}
 	}
 	auto flatHeight = [&](u32 a, u32 b, u32 c, float& h, float& area) {
 		const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
@@ -1109,7 +1176,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		area = len / 2.f;
 		return true;
 	};
-	if (cam.upValid && cam.upAgreeing >= 8)
+	if (groundPlane)
 	{
 		std::map<int, float> layers;
 		for (size_t i = 0; i + 2 < indices.size(); i += 3)
@@ -1118,32 +1185,46 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area))
 				layers[(int)std::floor(h / 0.1f)] += area;
 		}
+		// the court's top layer: the largest around the court's plane
+		const int planeBin = (int)std::floor(groundPlaneH / 0.1f);
 		int dominant = 0;
 		float dominantArea = 0.f;
 		for (const auto& [bin, area] : layers)
-			if (area > dominantArea)
+			if (std::abs(bin - planeBin) <= 10 && area > dominantArea)
 			{
 				dominantArea = area;
 				dominant = bin;
 			}
 		if (dominantArea > 200.f)	// ~2 m2
 		{
+			// The top layer is the dominant one, the visible court the players stand on (plus the
+			// bins right above it with a good part of its area: the same surface, binned apart by a
+			// slight tilt). Smaller flat surfaces up to 1 unit above it are something else (in VT1 a
+			// layer 10 cm above the grass): taking them as the top moved every ground point up
+			// along its view ray, and the shadows away from the feet.
 			int top = dominant, low = dominant;
+			while (layers.count(top + 1) && layers[top + 1] > dominantArea * 0.25f)
+				top++;
 			for (const auto& [bin, area] : layers)
-				if (std::abs(bin - dominant) <= 10 && area > dominantArea * 0.002f)
-				{
-					top = std::max(top, bin);
+				if (bin < dominant && dominant - bin <= 10 && area > dominantArea * 0.002f)
 					low = std::min(low, bin);
-				}
+			// Thin flat layers up to 1 unit above it (VT2's court lines lie 5-7 cm above its grass)
+			// don't cast shadows either: their edges would shade the grass along the lines
+			int above = top;
+			for (const auto& [bin, area] : layers)
+				if (bin > top && bin - dominant <= 10 && area > dominantArea * 0.002f)
+					above = std::max(above, bin);
 			groundTop = (top + 0.5f) * 0.1f;
 			groundLow = low * 0.1f;
+			const float aboveTop = (above + 1) * 0.1f;
 			groundValid = true;
-			// drop the lower layers' triangles
+			// drop the other layers' triangles
 			size_t out = 0;
 			for (size_t i = 0; i + 2 < indices.size(); i += 3)
 			{
 				float h, area;
-				if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area) && h < groundTop - 0.1f && h > groundLow - 0.05f)
+				if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area)
+						&& ((h < groundTop - 0.1f && h > groundLow - 0.05f) || (h > groundTop + 0.05f && h < aboveTop + 0.05f)))
 					continue;
 				indices[out++] = indices[i];
 				indices[out++] = indices[i + 1];
@@ -1462,7 +1543,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		return;
 	}
 
-	const u32 effects = rtEffects();
+	const u32 effects = aot_rt_effects();
 	const bool readsColor = colorImage && (effects & 8) != 0;
 	vk::DescriptorSet descSet = descSets[descIndex];
 	descIndex = (descIndex + 1) % DescSetCount;

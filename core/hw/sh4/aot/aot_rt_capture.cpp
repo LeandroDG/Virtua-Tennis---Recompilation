@@ -27,8 +27,11 @@
 #include "hw/sh4/sh4_mem.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
+#include "oslib/oslib.h"
+#include "cfg/option.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -394,6 +397,70 @@ void aot_rt_frame(bool rayTracing, const void *key)
 		prevPolyHook = vnba_poly_hook;
 		vnba_poly_hook = rtPolyHook;
 	}
+}
+
+namespace {
+// Ray tracing levels (rend.RayTracingLevel), each adds an effect to the previous one
+struct RtLevel
+{
+	const char *name;
+	u32 effects;
+};
+constexpr RtLevel RtLevels[] {
+	{ "off (game shadows)", 0 },
+	{ "sun shadows on the ground", 0x01 },
+	{ "sun shadows on the ground and bodies", 0x03 },
+	{ "sun shadows and ambient occlusion", 0x07 },
+	{ "all (shadows, occlusion, bounce light)", 0x0f },
+};
+constexpr int TopLevel = (int)std::size(RtLevels) - 1;
+
+int rtLevel()
+{
+	// (VNBA_RT_LEVEL: the initial one)
+	static bool init;
+	if (!init)
+	{
+		init = true;
+		if (const char *v = getenv("VNBA_RT_LEVEL"))
+			config::RayTracingLevel.override(std::clamp(atoi(v), 0, TopLevel));
+	}
+	return std::clamp((int)config::RayTracingLevel, 0, TopLevel);
+}
+}
+
+int aot_rt_level_count()
+{
+	return TopLevel + 1;
+}
+
+const char *aot_rt_level_name(int level)
+{
+	return RtLevels[std::clamp(level, 0, TopLevel)].name;
+}
+
+void aot_rt_cycle_mode()
+{
+	const int level = (rtLevel() + 1) % (TopLevel + 1);
+	config::RayTracingLevel = level;
+	const std::string msg = "Ray tracing " + std::to_string(level) + ": " + RtLevels[level].name;
+	NOTICE_LOG(RENDERER, "%s", msg.c_str());
+	os_notify(msg.c_str(), 2000);
+}
+
+bool aot_rt_mode_on()
+{
+	return rtLevel() > 0;
+}
+
+u32 aot_rt_effects()
+{
+	// (VNBA_RT_FX: the top level's effects, for comparisons)
+	static const char *env = getenv("VNBA_RT_FX");
+	const int level = rtLevel();
+	if (level == TopLevel && env != nullptr)
+		return (u32)strtoul(env, nullptr, 0);
+	return RtLevels[level].effects;
 }
 
 bool aot_rt_is_net(u32 tsp, u32 tcw)

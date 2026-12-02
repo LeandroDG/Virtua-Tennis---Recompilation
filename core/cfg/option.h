@@ -413,7 +413,10 @@ public:
 #else
 	RendererOption() : Option<RenderType>("pvr.rend",
 #endif
-#if defined(USE_DX11)
+#if defined(VNBA_PRODUCT) && defined(USE_VULKAN)
+			// Vulkan: the only renderer with ray-traced shadows (falls back to DirectX 11 or OpenGL)
+			RenderType::Vulkan
+#elif defined(USE_DX11)
 			RenderType::DirectX11
 #elif defined(USE_DX9)
 			RenderType::DirectX9
@@ -445,6 +448,7 @@ extern Option<bool> ShowFPS;
 extern Option<bool> Fxaa;
 extern Option<bool> SSAO;
 extern Option<bool> RayTracing;
+extern Option<int> RayTracingLevel;
 extern Option<bool> HideArcadeHud;
 extern Option<bool> RenderToTextureBuffer;
 extern Option<bool> RttHiRes;

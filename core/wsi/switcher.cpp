@@ -39,9 +39,14 @@ void initRenderApi(void *window, void *display)
 			VulkanContext::Create(window, display);
 			return;
 		} catch (const std::exception& e) {
+#if defined(VNBA_PRODUCT) && defined(USE_DX11)
+			WARN_LOG(RENDERER, "Vulkan init failed. Falling back to DirectX 11 (%s)", e.what());
+			config::RendererType = config::RendererType == RenderType::Vulkan_OIT ? RenderType::DirectX11_OIT : RenderType::DirectX11;
+#else
 			// Fall back to OpenGL
 			WARN_LOG(RENDERER, "Vulkan init failed. Falling back to OpenGL (%s)", e.what());
 			config::RendererType = RenderType::OpenGL;
+#endif
 		}
 	}
 #endif

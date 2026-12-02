@@ -216,7 +216,7 @@ private:
 			retro_resize_renderer(taContext->rend.framebufferWidth, taContext->rend.framebufferHeight,
 					getOutputFramebufferAspectRatio());
 #endif
-		aot_rt_frame(config::RayTracing, &taContext->rend);
+		aot_rt_frame(config::RayTracing && aot_rt_mode_on(), &taContext->rend);
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Process");
 			try {

@@ -9,7 +9,7 @@ Steps (all deterministic for a given ROM, model and GPU):
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
   5. facefix.py   player faces only: face model blended over the upscale (with --face-model)
-  6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sources keep the original image)
+  6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sprites get their alpha edge eroded)
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
 """
 import argparse
@@ -44,7 +44,7 @@ def main():
         images = final
         if a.face_model:
             run(os.path.join(HERE, 'facefix.py'), orig, final, final, '--model', a.face_model)
-    run(os.path.join(HERE, 'install.py'), orig, images, a.data, '--keep-original', 'kyaku')
+    run(os.path.join(HERE, 'install.py'), orig, images, a.data, '--erode-alpha', 'kyaku')
 
 
 if __name__ == '__main__':

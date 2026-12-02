@@ -28,8 +28,8 @@ can be bound with or without the mipmap bit, so both hashes are installed. The h
 the top mip level (VQ: codebook + indices) XOR the TCW bits 26..31, the same as `TexCache.cpp`.
 
 Upscaler: 4x-UltraSharpV2 gave the cleanest faces, clothes and text of the models tried (Nomos2 ATD/OTF,
-RealWebPhoto v4, FSDedither). VT2's crowd cut-outs (`*kyaku*` sources) keep their original texture: they are
-tiny with dark edges, and upscaling them only sharpened the halos.
+RealWebPhoto v4, FSDedither). VT2's crowd cut-outs (`*kyaku*` sources) have a dark fringe just inside their alpha edge that the upscale
+turns into a halo, so their upscaled alpha is shrunk by 2 output pixels (`install.py --erode-alpha kyaku`).
 
 ## Player faces
 

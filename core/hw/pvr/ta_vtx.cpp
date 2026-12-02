@@ -1373,8 +1373,16 @@ private:
 static void getRegionTileClipping(u32& xmin, u32& xmax, u32& ymin, u32& ymax);
 static void getRegionSettings(int passNumber, RenderPass& pass);
 
+// draw calls of the list being parsed, from all its passes (see ta_model_smooth.cpp)
+static std::vector<ModelSmoothDraw> modelDraws;
+
 static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, rend_context& ctx, bool primRestart)
 {
+	if (!modelDraws.empty())
+	{
+		modelSmoothApply(ctx, modelDraws, ctx.global_param_op, previousPass.op_count, pass.op_count);
+		modelSmoothApply(ctx, modelDraws, ctx.global_param_pt, previousPass.pt_count, pass.pt_count);
+	}
 	const bool perPixel = config::RendererType == RenderType::OpenGL_OIT
 			|| config::RendererType == RenderType::DirectX11_OIT
 			|| config::RendererType == RenderType::Vulkan_OIT;
@@ -1442,6 +1450,11 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 	TA_context *childCtx = ctx;
 	int pass = 0;
 	RenderPass previousPass{};
+	modelDraws.clear();
+	for (TA_context *c = ctx; c != nullptr; c = c->nextContext)
+		modelDraws.insert(modelDraws.end(), c->rend.modelDraws.begin(), c->rend.modelDraws.end());
+	if (!modelDraws.empty())
+		modelSmoothBegin(modelDraws);
 
 	while (childCtx != nullptr)
 	{
@@ -1486,6 +1499,7 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 		childCtx = childCtx->nextContext;
 		pass++;
 	}
+	modelDraws.clear();
 
 	vd_ctx = nullptr;
 }

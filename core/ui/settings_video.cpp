@@ -257,8 +257,30 @@ void gui_settings_video()
     			T("Stretch the screen horizontally"), "%d%%");
     	OptionCheckbox(T("Rotate Screen 90°"), config::Rotate90, T("Rotate the screen 90° counterclockwise"));
 #else
-    	OptionCheckbox(T("Widescreen 16:9"), config::Widescreen,
-    			T("Native 16:9 mode: the game camera renders the full wide view (net, players, umpires and crowd included) while the scoreboard keeps its 4:3 proportions.\nTakes effect the next time the game starts."));
+		{
+			// config::Widescreen is overridden while a game runs (aot_boot.cpp): use the mode option
+			extern int aot_ws_mode();
+			const char *modes[] { T("Off (4:3)"), T("Native 16:9"), T("Flycast widescreen") };
+			const int mode = aot_ws_mode();
+			ImGui::PushItemWidth(ImGui::CalcItemWidth() / 2);
+			if (ImGui::BeginCombo(T("Widescreen mode"), modes[mode]))
+			{
+				for (int i = 0; i < (int)std::size(modes); i++)
+				{
+					if (ImGui::Selectable(modes[i], i == mode))
+						config::WidescreenMode = i;
+					if (i == mode)
+						ImGui::SetItemDefaultFocus();
+				}
+				ImGui::EndCombo();
+			}
+			ImGui::PopItemWidth();
+			ImGui::SameLine();
+			ShowHelpMarker(T("Off: the original 4:3 picture.\n"
+					"Native 16:9 (recommended): the game cameras render a real wide view (net, players, umpires and crowd included) while the scoreboard keeps its 4:3 proportions.\n"
+					"Flycast widescreen: Flycast's generic hack. It draws what the game leaves outside the 4:3 picture, so objects may pop in or be missing at the sides.\n"
+					"Takes effect the next time the game starts."));
+		}
     	{
     		DisabledScope _(isVulkan(config::RendererType));
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,

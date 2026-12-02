@@ -133,26 +133,55 @@ std::string aot_boot_snapshot_path(const std::string& game, int region)
 // then stretches the 4:3 frame to 16:9 and the 2D parts (HUD, menus) are squeezed back to 4:3.
 // The program area is rescanned every few frames so that pools that are (re)written later are
 // patched too.
-//   VNBA_WS_MODE=stretch|off   (product: Settings -> Video -> Widescreen 16:9)
+//   VNBA_WS_MODE=stretch|off   (product: Settings -> Video -> Widescreen mode)
 bool aot_ws_active;
+static int wsGameMode = -1;	// widescreen mode of the running game, -1: no game
 static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 extern void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 
-static bool wsEnabled()
+#ifdef VNBA_PRODUCT
+// The chosen widescreen mode (config::WidescreenMode). Configs saved before that option existed
+// keep what the old Widescreen 16:9 checkbox selected: rend.WideScreen on = native, off = 4:3.
+// config::Widescreen itself can't be read for that, it is overridden while a game runs.
+int aot_ws_mode()
+{
+	if (config::WidescreenMode >= config::WidescreenOff && config::WidescreenMode <= config::WidescreenFlycast)
+		return config::WidescreenMode;
+	bool old = config::loadBool("config", "rend.WideScreen", true);
+	if (config::Settings::instance().hasPerGameConfig())
+		old = config::loadBool(settings.content.gameId, "config.rend.WideScreen", old);
+	return old ? config::WidescreenNative : config::WidescreenOff;
+}
+#endif
+
+// Read each time a game starts (applyGamePatches). 0 off, 1 native, 2 Flycast's generic
+// widescreen, -1 leave config::Widescreen alone (non-product builds, VNBA_WS_MODE=off)
+static int wsMode()
 {
 	if (const char *e = getenv("VNBA_WS_MODE"))
-		return strcmp(e, "stretch") == 0;
+		return strcmp(e, "stretch") == 0 ? 1 : -1;	// "off": leave config::Widescreen as configured
 #ifdef VNBA_PRODUCT
-	static bool requested = config::Widescreen;	// the checkbox selects the native mode
-	return requested;
+	return aot_ws_mode();
 #else
-	return false;
+	return -1;
 #endif
 }
 
 bool vnba_native_widescreen()
 {
-	return wsEnabled();
+	return wsMode() == 1;
+}
+
+// Game closed: the next one decides its mode again
+void aot_ws_unload()
+{
+	aot_ws_active = false;
+	wsGameMode = -1;
+	// no 4:3 squeeze of the 2D layer until the next game decides (BIOS boot frames)
+	extern float vnba_sprite_squeeze;
+	vnba_sprite_squeeze = 1.f;
+	if (vnba_poly_hook == wsPolyHook)
+		vnba_poly_hook = nullptr;
 }
 
 void aot_ws_tick()
@@ -189,11 +218,24 @@ void aot_run_hook(u32 pc, Sh4Context *ctx)
 {
 }
 
+// Also called after a settings reload (Delete Game Config), which drops the overrides
+void aot_ws_apply_overrides()
+{
+	if (wsGameMode < 0)
+		return;
+	// config::Widescreen is Flycast's generic widescreen: only in that mode
+	config::Widescreen.override(wsGameMode == 2);
+	if (aot_ws_active)
+		config::ScreenStretching.override(133);	// native: 4:3 frame -> 16:9 display
+}
+
 static void applyGamePatches()
 {
 	extern float vnba_sprite_squeeze, vnba_sprite_keep_z;
 	extern bool vnba_sprite_fill_edges, vnba_sprite_keep_fullscreen;
-	aot_ws_active = wsEnabled();
+	wsGameMode = wsMode();
+	aot_ws_active = wsGameMode == 1;
+	aot_ws_apply_overrides();
 	if (!aot_ws_active)
 	{
 		vnba_sprite_squeeze = 1.f;
@@ -201,8 +243,6 @@ static void applyGamePatches()
 			vnba_poly_hook = nullptr;
 		return;
 	}
-	config::Widescreen.override(false);	// the game now renders the wide view itself
-	config::ScreenStretching.override(133);	// 4:3 frame -> 16:9 display
 	vnba_sprite_squeeze = getenv("VNBA_HUD_STRETCH") ? 1.f : 0.75f;
 	vnba_sprite_fill_edges = getenv("VNBA_2D_NOFILL") == nullptr;
 	vnba_sprite_keep_z = 0.f;

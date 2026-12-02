@@ -434,6 +434,12 @@ public:
 extern RendererOption RendererType;
 extern Option<bool> UseMipmaps;
 extern Option<bool> Widescreen;
+#ifdef VNBA_PRODUCT
+// Settings -> Video -> Widescreen mode: 0 off (4:3), 1 native 16:9, 2 Flycast's generic widescreen.
+// -1: not set yet, the old Widescreen 16:9 checkbox (rend.WideScreen) picks native or off.
+enum { WidescreenOff, WidescreenNative, WidescreenFlycast };
+extern Option<int> WidescreenMode;
+#endif
 extern Option<bool> SuperWidescreen;
 extern Option<bool> ShowFPS;
 extern Option<bool> Fxaa;

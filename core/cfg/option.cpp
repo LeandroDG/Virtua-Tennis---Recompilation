@@ -315,6 +315,15 @@ int supersampledHeight(int outputHeight, int factor, bool *clamped)
 	return std::clamp(h, 240, maxHeight);
 }
 
+static int nearestFactor(float percent)
+{
+	int best = SupersamplingFactors[0];
+	for (int f : SupersamplingFactors)
+		if (std::abs(f - percent) < std::abs(best - percent))
+			best = f;
+	return best;
+}
+
 void applySupersampling()
 {
 	const int outHeight = outputPictureHeight();
@@ -332,13 +341,12 @@ void applySupersampling()
 			Supersampling = 100;
 			return applySupersampling();
 		}
-		const float ratio = (float)RenderResolution / outHeight * 100.f;
-		int best = SupersamplingFactors[0];
-		for (int f : SupersamplingFactors)
-			if (std::abs(f - ratio) < std::abs(best - ratio))
-				best = f;
-		Supersampling = best;
+		Supersampling = nearestFactor((float)RenderResolution / outHeight * 100.f);
 	}
+	else if (std::find(std::begin(SupersamplingFactors), std::end(SupersamplingFactors), (int)Supersampling)
+			== std::end(SupersamplingFactors))
+		// a factor that is no longer offered (4x was removed): use the closest one
+		Supersampling = nearestFactor((float)Supersampling);
 	const int h = supersampledHeight(outHeight, Supersampling);
 	if (h != RenderResolution)
 		RenderResolution = h;

@@ -191,7 +191,7 @@ void gui_settings_video()
 			ShowHelpMarker(T("Resolution the supersampling factor applies to. Window / Screen uses the size of the game picture in the window or the full screen; the picture is always scaled to fit the window."));
 
 			const auto& factors = config::SupersamplingFactors;
-			const std::array<const char *, std::size(factors)> factorLabels{ "1x", "1.5x", "2x", "3x", "4x" };
+			const std::array<const char *, std::size(factors)> factorLabels{ "1x", "1.5x", "2x", "3x" };
 			u32 ssSel = 0;
 			for (u32 i = 0; i < std::size(factors); i++)
 				if (factors[i] == config::Supersampling)
@@ -219,7 +219,7 @@ void gui_settings_video()
 			ImGui::SameLine(0, innerSpacing);
 			ImGui::Text("%s", T("Supersampling"));
 			ImGui::SameLine();
-			ShowHelpMarker(T("Renders the game at a multiple of the output resolution and scales it down to the screen: smoother edges without losing sharpness. Each step costs much more GPU (4x renders 16 times the pixels)."));
+			ShowHelpMarker(T("Renders the game at a multiple of the output resolution and scales it down to the screen: smoother edges without losing sharpness. Each step costs much more GPU (3x renders 9 times the pixels)."));
 		}
 		config::applySupersampling();
 		bool clamped = false;

@@ -273,7 +273,7 @@ void gui_settings_video()
     	{
     		DisabledScope _(config::RendererType != RenderType::Vulkan);
     		OptionCheckbox(T("Ray-traced shadows"), config::RayTracing,
-    				T("Experimental, Virtua Tennis 2 only. Casts shadows from the game's light with hardware ray tracing (Vulkan, GPU with ray query support). Restart the game after changing it."));
+    				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Restart the game after changing it."));
     	}
 #endif
     }

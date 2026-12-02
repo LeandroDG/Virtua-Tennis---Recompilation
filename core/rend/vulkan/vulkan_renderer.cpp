@@ -252,6 +252,7 @@ public:
 			screenDrawer.SetCommandPool(&texCommandPool);
 			BaseInit(screenDrawer.GetRenderPass());
 			emulateFramebuffer = config::EmulateFramebuffer;
+			ssao = config::SSAO;
 
 			return true;
 		} catch (const vk::SystemError& e) {
@@ -278,7 +279,7 @@ public:
 	void Process(TA_context* ctx) override
 	{
 		try {
-			if (emulateFramebuffer != config::EmulateFramebuffer)
+			if (emulateFramebuffer != config::EmulateFramebuffer || ssao != config::SSAO)
 			{
 				screenDrawer.EndRenderPass();
 				VulkanContext::Instance()->WaitIdle();
@@ -286,6 +287,7 @@ public:
 				screenDrawer.Init(&samplerManager, &shaderManager, viewport);
 				BaseInit(screenDrawer.GetRenderPass());
 				emulateFramebuffer = config::EmulateFramebuffer;
+				ssao = config::SSAO;
 			}
 			else if (ctx->rend.isRTT) {
 				screenDrawer.EndRenderPass();
@@ -357,6 +359,7 @@ private:
 	ScreenDrawer screenDrawer;
 	TextureDrawer textureDrawer;
 	bool emulateFramebuffer = false;
+	bool ssao = false;
 };
 
 Renderer* rend_Vulkan()

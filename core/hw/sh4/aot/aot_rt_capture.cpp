@@ -255,9 +255,8 @@ struct PolySignature
 	u32 tcw = 0;			// 0: any texture
 	bool darkPacked = false;	// packed colours (PCW col type 0) that are dark only
 	bool dark = false;			// dark vertex colours only (any colour type)
-	// small strips (under ~25 cm) are kept: the ball's shadow, a dark disc right under it. The
-	// ball is too small for the ray-traced shadows (smaller than their pixels), and the disc
-	// shows where the ball is.
+	// small strips (under ~25 cm): the ball's shadow, a dark disc right under it. Dropped too (the
+	// ray-traced ones show, faint); VNBA_RT_KEEP_BALL=1 keeps the game's.
 	bool keepSmall = false;
 };
 std::vector<PolySignature> dropSignatures;
@@ -291,7 +290,8 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 				if (sum >= 64 * 3 * count)
 					return;
 			}
-			if (sig.keepSmall && dropCamera.valid && count > 0)
+			static const bool keepBall = getenv("VNBA_RT_KEEP_BALL") != nullptr && atoi(getenv("VNBA_RT_KEEP_BALL")) != 0;
+			if (sig.keepSmall && keepBall && dropCamera.valid && count > 0)
 			{
 				// size in view space: screen extent * w / focal length
 				float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y, z = 0.f;
@@ -342,7 +342,7 @@ void aot_rt_frame(bool rayTracing, const void *key)
 {
 	// Virtua Tennis 2: star shadows of the chairs, umpire chair and ball boys, net and ball boy
 	// shadows (that blending is also used by logos and light glows), player shadows; the ball's
-	// shadow (same blendings as the ball boys', small) is kept
+	// shadow (same blendings as the ball boys', small) can be kept (VNBA_RT_KEEP_BALL)
 	static const std::vector<PolySignature> vt2Shadows {
 		{ 0x941324e4 },
 		{ 0x941804c0, 0, true },

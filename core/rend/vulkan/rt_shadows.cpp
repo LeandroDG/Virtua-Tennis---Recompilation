@@ -50,10 +50,12 @@ layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
 layout (set = 0, binding = 6) uniform sampler2D netTex;
 // Floodlights (night courts): info = (count, shadow rays per light, 1: they also shade players and
 // objects, light radius), pos = view-space position and w = share of the ground's light.
-// Their beams in the air: volInfo = (density, cosine of the beam's inner and outer half-angles,
-// steps along each view ray; density 0: off), volAim = where they point (the court's centre).
+// Beams in the air (from the floodlight towers the game draws): volInfo = (density, cosine of the
+// beams' inner and outer half-angles, samples per beam crossed; density 0: off), volAim.w = beam
+// count, beamPos = apex (w: intensity), beamDir = axis.
 // bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength
-layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; vec4 volInfo; vec4 volAim; vec4 bodyInfo; };
+layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 lightInfo; vec4 lightPos[4]; vec4 volInfo; vec4 volAim; vec4 bodyInfo;
+	vec4 beamPos[12]; vec4 beamDir[12]; };
 
 layout (push_constant) uniform pushBlock
 {
@@ -167,41 +169,65 @@ float blockedFraction(vec3 origin, vec3 L, float coneRadius, float tMin, float t
 }
 
 // Light scattered towards the camera by the air in the floodlights' beams, along the view ray
-// dir from the camera to distance tEnd: ray marching, each step lit by the lights whose cone it is
-// in and that it sees (a ray query: what stands in a beam casts a shaft of shadow in the air).
+// dir from the camera to distance tEnd. Each beam is a cone: the part of the ray inside it is
+// found analytically and sampled there, each sample lit if it sees the beam's apex (a ray query:
+// what stands in a beam casts a shaft of shadow in the air).
 vec3 beams(vec3 dir, float tEnd, float jitter)
 {
 	vec3 sum = vec3(0.0);
-	const int lights = int(lightInfo.x);
-	if (volInfo.x <= 0.0 || lights == 0)
+	const int count = int(volAim.w);
+	if (volInfo.x <= 0.0 || count == 0)
 		return sum;
-	const int steps = int(volInfo.w);
-	const float dt = tEnd / float(steps);
-	for (int s = 0; s < steps; s++)
+	const float cosOut = volInfo.z, cos2 = cosOut * cosOut;
+	const int samples = int(volInfo.w);
+	for (int k = 0; k < count; k++)
 	{
-		vec3 X = dir * ((float(s) + jitter) * dt);
-		for (int k = 0; k < lights; k++)
+		vec3 A = beamPos[k].xyz, D = beamDir[k].xyz;
+		// |dot(X - A, D)|^2 = cos^2 |X - A|^2, X = t dir
+		vec3 co = -A;
+		float vd = dot(dir, D), cd = dot(co, D);
+		float a = vd * vd - cos2;
+		float b = 2.0 * (vd * cd - cos2 * dot(dir, co));
+		float c = cd * cd - cos2 * dot(co, co);
+		float disc = b * b - 4.0 * a * c;
+		if (disc < 0.0 || abs(a) < 1e-6)
+			continue;
+		float sq = sqrt(disc);
+		float r0 = (-b - sq) / (2.0 * a), r1 = (-b + sq) / (2.0 * a);
+		float ts[4] = float[4](0.0, clamp(min(r0, r1), 0.0, tEnd), clamp(max(r0, r1), 0.0, tEnd), tEnd);
+		for (int i = 0; i < 3; i++)
 		{
-			vec3 toLight = lightPos[k].xyz - X;
-			float d = length(toLight);
-			vec3 Lk = toLight / d;
-			float cone = smoothstep(volInfo.z, volInfo.y, dot(-Lk, normalize(volAim.xyz - lightPos[k].xyz)));
-			if (cone <= 0.0)
+			float t0 = ts[i], t1 = ts[i + 1];
+			if (t1 - t0 < 0.5)
 				continue;
-			rayQueryEXT rq;
-			rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, X, 0.5, Lk, max(d - 5.0, 0.6));
-			while (rayQueryProceedEXT(rq))
-				;
-			if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+			// inside the (forward) cone?
+			vec3 M = dir * (0.5 * (t0 + t1)) - A;
+			if (dot(M, D) < cosOut * length(M))
 				continue;
-			// Henyey-Greenstein phase (g 0.5, haze scatters forwards: brighter looking into a beam)
-			// and the light's falloff with distance
-			float cosTheta = dot(dir, -Lk);
-			float phase = 0.75 / pow(1.25 - cosTheta, 1.5) * 0.12;
-			sum += vec3(cone * phase / (1.0 + d * d / 90000.0));
+			float dt = (t1 - t0) / float(samples);
+			for (int j = 0; j < samples; j++)
+			{
+				vec3 X = dir * (t0 + (float(j) + jitter) * dt);
+				vec3 toLight = A - X;
+				float d = length(toLight);
+				vec3 Lk = toLight / d;
+				float cone = smoothstep(cosOut, volInfo.y, dot(-Lk, D));
+				if (cone <= 0.0)
+					continue;
+				rayQueryEXT rq;
+				rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, X, 0.5, Lk, max(d - 10.0, 0.6));
+				while (rayQueryProceedEXT(rq))
+					;
+				if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+					continue;
+				// Henyey-Greenstein phase (g 0.3: a bit brighter looking into a beam), falloff with distance
+				float cosTheta = dot(dir, -Lk);
+				float phase = 0.91 / pow(1.09 - 0.6 * cosTheta, 1.5) * 0.08;
+				sum += vec3(cone * phase * beamPos[k].w / (1.0 + d * d / 160000.0) * dt);
+			}
 		}
 	}
-	return sum * dt * volInfo.x * vec3(1.0, 0.93, 0.8);
+	return sum * volInfo.x * vec3(1.0, 0.93, 0.8);
 }
 
 // Closest hit distance along a ray, or -1
@@ -246,11 +272,11 @@ void main()
 	if (w == 0.0 || w > 3000.0)
 	{
 		// the sky and the far background: the beams in front of them
-		AddColor.rgb = beams(normalize(viewAt(c, 1.0)), 800.0, jitter);
+		AddColor.rgb = beams(normalize(viewAt(c, 1.0)), 1500.0, jitter);
 		return;
 	}
 	vec3 P = viewAt(c, w);
-	const vec3 beamLight = beams(normalize(P), min(length(P), 800.0), jitter);
+	const vec3 beamLight = beams(normalize(P), min(length(P), 1500.0), jitter);
 	// Normal from the neighbours on the same surface
 	float wr = wAt(c + vec2(1, 0)), wl = wAt(c - vec2(1, 0));
 	float wd = wAt(c + vec2(0, 1)), wu = wAt(c - vec2(0, 1));
@@ -1109,7 +1135,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// Floodlights: placed in the court's frame, found from the net (its middle on the ground, its
 	// direction across the court; the towers are symmetric, so the signs don't matter). Without the
 	// net or the ground in view (close-ups), the game's light is used.
-	std::array<float, 32> lightData {};
+	std::array<float, 128> lightData {};
 	// shadows on players and objects: soft and subtle (VNBA_RT_BODY_CONE, VNBA_RT_BODY_STRENGTH)
 	static const float bodyCone = getenv("VNBA_RT_BODY_CONE") ? (float)atof(getenv("VNBA_RT_BODY_CONE")) : 0.25f;
 	static const float bodyStrength = getenv("VNBA_RT_BODY_STRENGTH") ? (float)atof(getenv("VNBA_RT_BODY_STRENGTH")) : 0.6f;
@@ -1156,16 +1182,35 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			lightData[4 + i * 4 + 2] = p.z;
 			lightData[4 + i * 4 + 3] = cam.flood[i][3];
 		}
-		// the beams in the air: VNBA_RT_VOL = density (0: off), VNBA_RT_VOL_STEPS
-		static const float density = getenv("VNBA_RT_VOL") ? (float)atof(getenv("VNBA_RT_VOL")) : 0.f;
-		static const int steps = std::clamp(getenv("VNBA_RT_VOL_STEPS") ? atoi(getenv("VNBA_RT_VOL_STEPS")) : 8, 1, 64);
+		// Beams in the air, from the floodlight towers the game draws (four lamp banks at the corners
+		// of the rooftop, ~(35 m, 42 m) from the centre, 13 m up), three narrow beams each, aimed at
+		// parts of the court. VNBA_RT_VOL = density (0: off), VNBA_RT_VOL_SAMPLES per beam crossed.
+		static const float density = getenv("VNBA_RT_VOL") ? (float)atof(getenv("VNBA_RT_VOL")) : 0.01f;
+		static const int samples = std::clamp(getenv("VNBA_RT_VOL_SAMPLES") ? atoi(getenv("VNBA_RT_VOL_SAMPLES")) : 3, 1, 16);
+		static const float halfAngle = getenv("VNBA_RT_VOL_ANGLE") ? (float)atof(getenv("VNBA_RT_VOL_ANGLE")) : 5.f;
 		lightData[20] = density;
-		lightData[21] = std::cos(glm::radians(15.f));
-		lightData[22] = std::cos(glm::radians(35.f));
-		lightData[23] = (float)steps;
-		lightData[24] = centre.x;
-		lightData[25] = centre.y;
-		lightData[26] = centre.z;
+		lightData[21] = std::cos(glm::radians(halfAngle * 0.4f));
+		lightData[22] = std::cos(glm::radians(halfAngle));
+		lightData[23] = (float)samples;
+		u32 beamCount = 0;
+		for (int t = 0; t < 4; t++)
+		{
+			const float sx = (t & 1) ? -1.f : 1.f, sy = (t & 2) ? -1.f : 1.f;
+			const glm::vec3 apex = centre + across * (sx * 350.f) + along * (sy * 417.f) + upDir * 132.f;
+			// three quarters of the court (not its centre: all the beams would meet there in a glare)
+			const float aims[3][2] = { { -sx * 30.f, -sy * 60.f }, { sx * 30.f, -sy * 50.f }, { sx * 30.f, sy * 60.f } };
+			for (const auto& aim : aims)
+			{
+				const glm::vec3 target = centre + across * aim[0] + along * aim[1];
+				const glm::vec3 axis = glm::normalize(target - apex);
+				float *bp = &lightData[32 + beamCount * 4];
+				float *bd = &lightData[32 + 48 + beamCount * 4];
+				bp[0] = apex.x; bp[1] = apex.y; bp[2] = apex.z; bp[3] = 1.f;
+				bd[0] = axis.x; bd[1] = axis.y; bd[2] = axis.z; bd[3] = 0.f;
+				beamCount++;
+			}
+		}
+		lightData[27] = (float)beamCount;
 		beamsOn = density > 0.f;
 		if (getenv("VNBA_RT_LOGFLOOD") != nullptr && FrameCount % 100 == 0)
 			WARN_LOG(RENDERER, "RT flood: frame %u centre %.1f %.1f %.1f across %.3f %.3f %.3f up %.3f %.3f %.3f light0 %.1f %.1f %.1f",

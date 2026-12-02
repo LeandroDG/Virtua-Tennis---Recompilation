@@ -463,6 +463,7 @@ struct DX11OITRenderer : public DX11Renderer
 		float intensity;
 		float focalPx;
 		float bias;
+		float scale;
 	};
 
 	// Darken the opaque layer with screen-space ambient occlusion computed from the opaque depth
@@ -496,15 +497,28 @@ struct DX11OITRenderer : public DX11Renderer
 			}
 		}
 
+		// Current viewport: the output size, or the framebuffer size for render-to-texture passes
+		D3D11_VIEWPORT vp;
+		UINT vpCount = 1;
+		deviceContext->RSGetViewports(&vpCount, &vp);
+		if (vpCount != 1 || vp.Width < 1.f || vp.Height < 1.f)
+			return;
+		const float vpWidth = vp.Width;
+		const float vpHeight = vp.Height;
+
 		SSAOConstants constants;
-		constants.invViewport[0] = 1.f / width;
-		constants.invViewport[1] = 1.f / height;
-		constants.projScale[0] = tanHalfFov * width / height;
+		constants.invViewport[0] = 1.f / vpWidth;
+		constants.invViewport[1] = 1.f / vpHeight;
+		constants.projScale[0] = tanHalfFov * vpWidth / vpHeight;
 		constants.projScale[1] = tanHalfFov;
 		constants.radius = radius;
 		constants.intensity = intensity;
-		constants.focalPx = 0.5f * height / tanHalfFov;
+		constants.focalPx = 0.5f * vpHeight / tanHalfFov;
 		constants.bias = bias;
+		// The occlusion pass runs at about 1080p whatever the output resolution: the sample radius
+		// grows with the resolution and at 4K+ the scattered depth reads get very expensive
+		const float scale = std::max(1.f, std::floor(vpHeight / 1080.f + 0.5f));
+		constants.scale = scale;
 		D3D11_MAPPED_SUBRESOURCE mappedSubres;
 		deviceContext->Map(ssaoConstants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedSubres);
 		memcpy(mappedSubres.pData, &constants, sizeof(constants));
@@ -513,7 +527,7 @@ struct DX11OITRenderer : public DX11Renderer
 		D3D11_RECT savedScissor;
 		UINT scissorCount = 1;
 		deviceContext->RSGetScissorRects(&scissorCount, &savedScissor);
-		D3D11_RECT rect { 0, 0, (LONG)width, (LONG)height };
+		D3D11_RECT rect { 0, 0, (LONG)vpWidth, (LONG)vpHeight };
 		deviceContext->RSSetScissorRects(1, &rect);
 
 		deviceContext->OMSetDepthStencilState(depthStencilStates.getState(false, false, 0, false), 0);
@@ -524,11 +538,16 @@ struct DX11OITRenderer : public DX11Renderer
 		deviceContext->VSSetShader(shaders.getFinalVertexShader(), nullptr, 0);
 		deviceContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 
-		// Pass 1: raw occlusion
+		// Pass 1: raw occlusion, reduced resolution
+		D3D11_VIEWPORT aoVp = vp;
+		aoVp.Width = std::ceil(vpWidth / scale);
+		aoVp.Height = std::ceil(vpHeight / scale);
+		deviceContext->RSSetViewports(1, &aoVp);
 		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &ssaoRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
 		deviceContext->OMSetBlendState(blendStates.getState(false), nullptr, 0xffffffff);
 		deviceContext->PSSetShader(shaders.getSSAOShader(false), nullptr, 0);
 		deviceContext->Draw(4, 0);
+		deviceContext->RSSetViewports(1, &vp);
 
 		// Pass 2: blur, opaque color *= ao
 		deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &opaqueRenderTarget.get(), nullptr, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
@@ -676,7 +695,7 @@ struct DX11OITRenderer : public DX11Renderer
 			drawList<ListType_Opaque, false, DX11OITShaders::Color>(rendContext->global_param_op, previous_pass.op_count, op_count);
 			drawList<ListType_Punch_Through, false, DX11OITShaders::Color>(rendContext->global_param_pt, previous_pass.pt_count, pt_count);
 		    deviceContext->PSSetShaderResources(4, 1, &nullView);
-			if (config::SSAO && !rendContext->isRTT && render_pass == render_pass_count - 1)
+			if (config::SSAO && render_pass == render_pass_count - 1)
 				applySSAO();
 
 			//

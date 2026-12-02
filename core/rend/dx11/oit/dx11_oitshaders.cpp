@@ -704,6 +704,7 @@ cbuffer ssaoConstants : register(b3)
 	float intensity;
 	float focalPx;		// pixels per world unit at depth 1
 	float bias;
+	float scale;		// full-res pixels per AO pixel
 };
 
 #define SAMPLES 16
@@ -721,10 +722,17 @@ float3 viewPos(float2 p, float z)
 	return float3((p * invViewport * 2.f - 1.f) * projScale * z, z);
 }
 
-// Pass 1: raw occlusion, noisy (4x4 interleaved rotation pattern)
+// Full-res pixel centre sampled by AO pixel q
+float2 aoToFull(float2 q)
+{
+	return floor((q + 0.5f) * scale) + 0.5f;
+}
+
+// Pass 1: raw occlusion at reduced resolution, noisy (4x4 interleaved rotation pattern)
 float ssao(float4 pos : SV_Position) : SV_Target
 {
-	float2 c = floor(pos.xy) + 0.5f;
+	float2 lc = floor(pos.xy);
+	float2 c = aoToFull(lc);
 	float z = viewDepth(c);
 	if (z == 0.f)
 		return 1.f;
@@ -747,7 +755,7 @@ float ssao(float4 pos : SV_Position) : SV_Target
 	// Rotate the sample spiral with a 4x4 Bayer pattern: every 4x4 block holds all 16 rotations,
 	// so the 4x4 blur pass averages the noise out completely
 	static const float bayer[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
-	uint2 ic = uint2(c) & 3u;
+	uint2 ic = uint2(lc) & 3u;
 	float rot = 6.2831853f * (bayer[ic.y * 4u + ic.x] + 0.5f) / 16.f;
 	float occlusion = 0.f;
 	[unroll]
@@ -767,27 +775,31 @@ float ssao(float4 pos : SV_Position) : SV_Target
 	return saturate(1.f - intensity * occlusion / SAMPLES);
 }
 
-// Pass 2: 4x4 depth-aware blur, output multiplied onto the opaque layer
+// Pass 2: full-res depth-aware blur and upsample (tent over 5x5 AO pixels, which averages out
+// the 4x4 rotation pattern), output multiplied onto the opaque layer
 float4 blur(float4 pos : SV_Position) : SV_Target
 {
 	float2 c = floor(pos.xy) + 0.5f;
 	float z = viewDepth(c);
 	if (z == 0.f)
 		return 1.f;
+	float2 b = floor(c / scale);
 	float sum = 0.f;
 	float weights = 0.f;
 	[unroll]
-	for (int y = -2; y < 2; y++)
+	for (int y = -2; y <= 2; y++)
 		[unroll]
-		for (int x = -2; x < 2; x++)
+		for (int x = -2; x <= 2; x++)
 		{
-			float2 q = c + float2(x, y);
-			float zq = viewDepth(q);
-			float w = zq == 0.f ? 0.f : saturate(1.f - abs(zq - z) / (0.02f * z));
+			float2 q = b + float2(x, y);
+			float2 fq = aoToFull(q);
+			float zq = viewDepth(fq);
+			float2 tent = max(2.5f - abs(fq - c) / scale, 0.f);
+			float w = zq == 0.f ? 0.f : tent.x * tent.y * saturate(1.f - abs(zq - z) / (0.02f * z));
 			sum += aoTex.Load(int3(q, 0)) * w;
 			weights += w;
 		}
-	float ao = weights > 0.f ? sum / weights : aoTex.Load(int3(c, 0));
+	float ao = weights > 0.f ? sum / weights : 1.f;
 	return float4(ao, ao, ao, 1.f);
 }
 )";

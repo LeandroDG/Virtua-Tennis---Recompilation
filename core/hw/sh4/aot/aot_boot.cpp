@@ -189,6 +189,15 @@ void aot_run_hook(u32 pc, Sh4Context *ctx)
 {
 }
 
+// Also called after a settings reload (Delete Game Config), which drops the overrides
+void aot_ws_apply_overrides()
+{
+	if (!aot_ws_active)
+		return;
+	config::Widescreen.override(false);	// the game now renders the wide view itself
+	config::ScreenStretching.override(133);	// 4:3 frame -> 16:9 display
+}
+
 static void applyGamePatches()
 {
 	extern float vnba_sprite_squeeze, vnba_sprite_keep_z;
@@ -201,8 +210,7 @@ static void applyGamePatches()
 			vnba_poly_hook = nullptr;
 		return;
 	}
-	config::Widescreen.override(false);	// the game now renders the wide view itself
-	config::ScreenStretching.override(133);	// 4:3 frame -> 16:9 display
+	aot_ws_apply_overrides();
 	vnba_sprite_squeeze = getenv("VNBA_HUD_STRETCH") ? 1.f : 0.75f;
 	vnba_sprite_fill_edges = getenv("VNBA_2D_NOFILL") == nullptr;
 	vnba_sprite_keep_z = 0.f;

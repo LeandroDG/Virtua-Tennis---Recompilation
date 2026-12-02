@@ -895,6 +895,10 @@ void loadGameSpecificSettings()
 		config::WidescreenGameHacks.override(false);
 		config::DynarecEnabled.override(true);
 	}
+#ifdef VNBA_PRODUCT
+	extern void aot_ws_apply_overrides();
+	aot_ws_apply_overrides();
+#endif
 }
 
 void Emulator::step()

@@ -231,10 +231,12 @@ private:
 			// If rendering to texture or in full framebuffer emulation, continue locking until the frame is rendered
 			renderEnd.Set();
 		rend_allow_rollback();
-		if (renderToScreen && frameinterp::prepare(taContext->rend))
-			renderInBetweenFrame(taContext->rend);
+		const int inBetweenFrames = renderToScreen ? frameinterp::prepare(taContext->rend) : 0;
+		for (int i = 0; i < inBetweenFrames; i++)
+			renderInBetweenFrame(taContext->rend, i);
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Render");
+			auto start = std::chrono::steady_clock::now();
 			try {
 				renderer->Render();
 			} catch (...) {
@@ -243,6 +245,8 @@ private:
 				FinishRender(taContext);
 				throw;
 			}
+			if (renderToScreen)
+				frameinterp::realFrameRendered(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
 		}
 
 		if (!renderToScreen)
@@ -254,9 +258,10 @@ private:
 		FinishRender(taContext);
 	}
 
-	// 120 fps mode: render and present the interpolated frame that goes before this one
-	void renderInBetweenFrame(rend_context& ctx)
+	// High FPS mode: render and present one of the interpolated frames that go before this one
+	void renderInBetweenFrame(rend_context& ctx, int index)
 	{
+		frameinterp::buildFrame(ctx, index);
 		auto start = std::chrono::steady_clock::now();
 		frameinterp::swapVertices(ctx);
 		bool rendered;
@@ -267,10 +272,11 @@ private:
 			throw;
 		}
 		frameinterp::swapVertices(ctx);
+		const double renderSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
 		if (!rendered || !renderer->Present() || imguiDriver == nullptr)
 			return;
 		imguiDriver->present();
-		frameinterp::inBetweenPresented(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+		frameinterp::inBetweenPresented(index, renderSeconds);
 	}
 
 	void renderFramebuffer(const FramebufferInfo& config)

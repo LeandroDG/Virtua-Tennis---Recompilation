@@ -219,9 +219,10 @@ void gui_settings_video()
     	ImGui::Unindent();
 #endif
     	if (config::RendererType == RenderType::DirectX11 || config::RendererType == RenderType::DirectX11_OIT)
-    		OptionCheckbox(T("120 FPS Mode"), config::FrameInterpolation,
-    				T("Renders an extra interpolated frame between game frames (needs a 120 Hz or faster display when VSync is on). "
-    				"The game itself still runs at 60 FPS. Adds half a frame of latency."));
+    		OptionCheckbox(T("High FPS Mode"), config::FrameInterpolation,
+    				T("Renders interpolated frames between game frames, as many as the GPU allows: up to the display refresh rate "
+    				"with VSync (120 FPS at 120 Hz, 240 FPS at 240 Hz), or up to 480 FPS without VSync. "
+    				"The game itself still runs at 60 FPS. Adds up to one frame of latency."));
 #ifndef VNBA_PRODUCT	// no VMU; framebuffer emulation breaks widescreen
     	OptionCheckbox(T("Show VMU In-game"), config::FloatVMUs, T("Show the VMU LCD screens while in-game"));
     	OptionCheckbox(T("Full Framebuffer Emulation"), config::EmulateFramebuffer,

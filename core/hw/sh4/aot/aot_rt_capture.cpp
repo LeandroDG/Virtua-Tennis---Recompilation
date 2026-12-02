@@ -20,7 +20,7 @@
 // game really uses (centre and scales), which the renderer needs to rebuild view-space positions.
 //
 // VNBA_RT_CAPTURE=<frame>[,<frame>...] also logs every draw call of those frames to
-// VNBA_RT_DUMP_DIR/rt_draws_<frame>.txt (AOT executor only). Virtua Tennis 2 addresses.
+// VNBA_RT_DUMP_DIR/rt_draws_<frame>.txt (AOT executor only, Virtua Tennis 2 addresses).
 #include "aot_rt_capture.h"
 #include "aot_game.h"
 #include "hw/sh4/sh4_if.h"
@@ -41,11 +41,25 @@ extern void (*vnba_poly_hook)(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 
 namespace
 {
-// Draw-model wrappers of the NAOMI library in Virtua Tennis 2 (reached through its jump table)
-constexpr u32 VT2_DRAW_MODEL_A = 0x0C0D3EC0;
-constexpr u32 VT2_DRAW_MODEL_B = 0x0C0D3F30;
-// Light direction set by the library's set-light function (view space, towards the light)
-constexpr u32 VT2_LIGHT_DIR = 0x0C1CD700;
+// Per game: the NAOMI library's two draw-model wrappers (reached through its jump table) and the
+// light direction written by its set-light function (view space, towards the light).
+// Found in Virtua Tennis 2, then in Virtua Tennis by byte signature (same library code).
+struct GameAddresses
+{
+	const char *game;
+	u32 drawModelA, drawModelB;
+	u32 lightDir;
+};
+constexpr GameAddresses Games[] {
+	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700 },
+	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338 },
+};
+// First 32 bytes of both wrappers (position-independent code, identical in both games)
+constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60, 0x22, 0x4F, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
+		0x01, 0x88, 0xE6, 0x53, 0x0B, 0x43, 0xE8, 0x5E, 0x0B, 0x4E, 0x01, 0xE4, 0x26, 0x4F, 0x0B, 0x00 };
+constexpr u8 DrawModelBSig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x22, 0x4F, 0x03, 0x6E, 0x42, 0x60, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
+		0x01, 0x88, 0xE6, 0x53, 0x0B, 0x43, 0xE8, 0x5E, 0x0B, 0x4E, 0x01, 0xE4, 0x26, 0x4F, 0x0B, 0x00 };
+const GameAddresses *gameAddr = &Games[0];
 
 std::vector<u32> frames;
 std::string dir;
@@ -71,8 +85,8 @@ struct Init
 			p = *end ? end + 1 : end;
 		}
 		dir = getenv("VNBA_RT_DUMP_DIR") ? getenv("VNBA_RT_DUMP_DIR") : ".";
-		aot_hook_pc = VT2_DRAW_MODEL_A;
-		aot_hook_pc2 = VT2_DRAW_MODEL_B;
+		aot_hook_pc = Games[0].drawModelA;
+		aot_hook_pc2 = Games[0].drawModelB;
 	}
 } init;
 
@@ -81,6 +95,16 @@ float guestFloat(u32 addr)
 	float f;
 	memcpy(&f, &mem_b[addr & RAM_MASK], sizeof(f));
 	return f;
+}
+
+// World up direction in view space: the models' vertical axis, median over a frame's draw calls
+std::vector<float> upSamples[3];
+u32 upFrame = ~0u;
+
+float median(std::vector<float>& v)
+{
+	std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+	return v[v.size() / 2];
 }
 
 // XMTRX rows: w = r0.p, x*w = r1.p, y*w = r2.p with r1 = fx*X + cx*r0, r2 = fy*Y + cy*r0
@@ -108,15 +132,47 @@ void updateCamera(const Sh4Context *ctx)
 	// keep the 3D camera only (not 2D or flattened objects)
 	if (fy < 300.f || fy > 10000.f || fx < 300.f || fx > 10000.f || std::abs(dot(X, Y)) > 1e-3f * fx * fy * n0sq)
 		return;
+
+	// model y axis in view space (x right, y down, w forward)
+	if (upFrame != FrameCount)
+	{
+		if (upSamples[0].size() >= 3)
+		{
+			float up[3] = { median(upSamples[0]), median(upSamples[1]), median(upSamples[2]) };
+			const float len = std::sqrt(dot(up, up));
+			if (len > 0.5f)
+			{
+				std::lock_guard<std::mutex> _(cameraMutex);
+				for (int k = 0; k < 3; k++)
+					camera.up[k] = up[k] / len;
+				camera.upValid = true;
+			}
+		}
+		for (auto& s : upSamples)
+			s.clear();
+		upFrame = FrameCount;
+	}
+	{
+		float ax[3] = { X[1] / fx, Y[1] / fy, r[0][1] };
+		const float len = std::sqrt(dot(ax, ax));
+		if (len > 1e-6f)
+		{
+			const float sign = ax[1] > 0.f ? -1.f : 1.f;	// up is towards the top of the screen
+			for (int k = 0; k < 3; k++)
+				upSamples[k].push_back(sign * ax[k] / len);
+		}
+	}
+	if (lastCameraFrame == FrameCount)
+		return;
 	std::lock_guard<std::mutex> _(cameraMutex);
 	camera.fx = fx;
 	camera.fy = fy;
 	camera.cx = cx;
 	camera.cy = cy;
 	// the library's light vector is (x, y up, z forward): convert to (x, y down, w forward)
-	camera.light[0] = guestFloat(VT2_LIGHT_DIR);
-	camera.light[1] = -guestFloat(VT2_LIGHT_DIR + 4);
-	camera.light[2] = guestFloat(VT2_LIGHT_DIR + 8);
+	camera.light[0] = guestFloat(gameAddr->lightDir);
+	camera.light[1] = -guestFloat(gameAddr->lightDir + 4);
+	camera.light[2] = guestFloat(gameAddr->lightDir + 8);
 	camera.valid = true;
 	lastCameraFrame = FrameCount;
 }
@@ -127,9 +183,15 @@ void updateCamera(const Sh4Context *ctx)
 // stream. Signatures are TSP:TCW pairs (hex); VNBA_RT_DROP=tsp:tcw,... overrides the list.
 namespace
 {
-struct PolySignature { u32 tsp, tcw; };
+struct PolySignature
+{
+	u32 tsp;
+	u32 tcw = 0;			// 0: any texture
+	bool darkPacked = false;	// packed colours (PCW col type 0) that are dark only
+};
 std::vector<PolySignature> dropSignatures;
 bool dropBakedShadows = false;
+bool requireUserClip = false;
 void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 
 void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
@@ -138,9 +200,24 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		prevPolyHook(v, count, listType, pp);
 	if (!dropBakedShadows || listType != ListType_Translucent || pp->count == 0)
 		return;
+	// Virtua Tennis 2: 3D scene only, its polygons use user tile clipping (inside), 2D logos with
+	// the same blending don't
+	if (requireUserClip && ((pp->pcw.full >> 16) & 3) != 2)
+		return;
 	for (const PolySignature& sig : dropSignatures)
 		if (pp->tsp.full == sig.tsp && (sig.tcw == 0 || pp->tcw.full == sig.tcw))
 		{
+			if (sig.darkPacked)
+			{
+				// the same blending is used by logos (intensity colours) and light glows (bright)
+				if (pp->pcw.Col_Type != 0)
+					return;
+				u32 sum = 0;
+				for (u32 i = 0; i < count; i++)
+					sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
+				if (sum >= 64 * 3 * count)
+					return;
+			}
 			// skip the strip's vertices too
 			pp->first += pp->count;
 			pp->count = 0;
@@ -166,14 +243,34 @@ void parseSignatures(const char *list)
 
 void aot_rt_frame(bool rayTracing)
 {
+	// Virtua Tennis 2: star shadows of the chairs, umpire chair and ball boys, net and ball boy
+	// shadows (that blending is also used by logos and light glows), player shadows
+	static const std::vector<PolySignature> vt2Shadows {
+		{ 0x941324e4 },
+		{ 0x941804c0, 0, true },
+		{ 0x38080440 }, { 0x6c1804c0 }, { 0x381804c0 },
+	};
+	// Virtua Tennis: player shadows
+	static const std::vector<PolySignature> vt1Shadows {
+		{ 0x38880440 },
+	};
 	static bool init;
 	static const char *envList = getenv("VNBA_RT_DROP");
+	static const bool envOverride = envList != nullptr && strcmp(envList, "default") != 0;
 	if (!init)
 	{
 		init = true;
-		// Virtua Tennis 2 match: star shadows of the chairs, umpire chair and ball boys (941324e4),
-		// net and ball boy shadows (941804c0), player shadows (38080440, 6c1804c0, 381804c0)
-		parseSignatures(envList != nullptr ? envList : "941324e4,941804c0,38080440,6c1804c0,381804c0");
+		if (envOverride)
+			parseSignatures(envList);
+	}
+	static std::string lastGame;
+	const std::string game = aot_game_id();
+	if (game != lastGame)
+	{
+		lastGame = game;
+		requireUserClip = game == "vtenis2c";
+		if (!envOverride)
+			dropSignatures = game == "vtenis2c" ? vt2Shadows : game == "vtennis" ? vt1Shadows : std::vector<PolySignature>();
 	}
 	dropBakedShadows = (rayTracing ? aot_rt_camera().valid : envList != nullptr) && !dropSignatures.empty();
 	// keep the hook chained, the widescreen patches may reinstall theirs
@@ -186,13 +283,35 @@ void aot_rt_frame(bool rayTracing)
 
 bool aot_rt_enable(bool enable)
 {
-	if (enable && aot_game_id() != "vtenis2c")
-		enable = false;
-	rtEnabled = enable;
 	if (enable)
 	{
-		aot_hook_pc = VT2_DRAW_MODEL_A;
-		aot_hook_pc2 = VT2_DRAW_MODEL_B;
+		const std::string id = aot_game_id();
+		const GameAddresses *found = nullptr;
+		for (const GameAddresses& g : Games)
+			if (id == g.game)
+				found = &g;
+		// the code must be the expected one (other revisions may move it)
+		if (found == nullptr
+				|| memcmp(&mem_b[found->drawModelA & RAM_MASK], DrawModelASig, sizeof(DrawModelASig)) != 0
+				|| memcmp(&mem_b[found->drawModelB & RAM_MASK], DrawModelBSig, sizeof(DrawModelBSig)) != 0)
+		{
+			WARN_LOG(BOOT, "Ray tracing: game %s not supported", id.c_str());
+			enable = false;
+		}
+		else
+			gameAddr = found;
+	}
+	rtEnabled = enable;
+	{
+		std::lock_guard<std::mutex> _(cameraMutex);
+		camera.valid = false;
+		camera.upValid = false;
+		lastCameraFrame = ~0u;
+	}
+	if (enable)
+	{
+		aot_hook_pc = gameAddr->drawModelA;
+		aot_hook_pc2 = gameAddr->drawModelB;
 	}
 	else if (frames.empty())
 	{
@@ -212,7 +331,7 @@ RtCamera aot_rt_camera()
 // Called before the hooked block runs
 void aot_run_pre_hook(u32 pc, Sh4Context *ctx)
 {
-	if (rtEnabled && lastCameraFrame != FrameCount)
+	if (rtEnabled)
 		updateCamera(ctx);
 	if (frames.empty())
 		return;

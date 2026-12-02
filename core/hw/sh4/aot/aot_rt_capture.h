@@ -24,10 +24,13 @@ struct RtCamera
 	float fx = 0.f, fy = 0.f, cx = 0.f, cy = 0.f;
 	// light direction in the same view space (x right, y down, w forward), towards the light
 	float light[3] {};
+	// world up direction in the same view space
+	float up[3] {};
+	bool upValid = false;
 	bool valid = false;
 };
 
-// Starts following the running game's draw calls (Virtua Tennis 2 only for now).
+// Starts following the running game's draw calls (Virtua Tennis and Virtua Tennis 2).
 // Returns false if the game isn't supported.
 bool aot_rt_enable(bool enable);
 // Latest camera data. Thread-safe snapshot.

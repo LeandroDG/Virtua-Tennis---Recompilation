@@ -18,6 +18,7 @@
 #include "hw/pvr/ta_ctx.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/sh4/sh4_mem.h"
+#include "hw/sh4/aot/aot_rt_capture.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -65,10 +66,12 @@ void debugCapture(const rend_context& ctx)
 	if (frames.empty() || ctx.isRTT || std::find(frames.begin(), frames.end(), FrameCount) == frames.end())
 		return;
 
-	const float fx = envFloat("VNBA_RT_FX", readGuestFloat(VT2_FX_ADDR));
-	const float fy = envFloat("VNBA_RT_FY", readGuestFloat(VT2_FY_ADDR));
-	const float cx = envFloat("VNBA_RT_CX", 320.f);
-	const float cy = envFloat("VNBA_RT_CY", 240.f);
+	// the projection captured from the game's draw calls when ray tracing follows them
+	const RtCamera cam = aot_rt_camera();
+	const float fx = envFloat("VNBA_RT_FX", cam.valid ? cam.fx : readGuestFloat(VT2_FX_ADDR));
+	const float fy = envFloat("VNBA_RT_FY", cam.valid ? cam.fy : readGuestFloat(VT2_FY_ADDR));
+	const float cx = envFloat("VNBA_RT_CX", cam.valid ? cam.cx : 320.f);
+	const float cy = envFloat("VNBA_RT_CY", cam.valid ? cam.cy : 240.f);
 	if (!(fx > 1.f && fx < 100000.f && fy > 1.f && fy < 100000.f))
 	{
 		WARN_LOG(RENDERER, "RT dump: implausible projection scales fx %f fy %f", fx, fy);

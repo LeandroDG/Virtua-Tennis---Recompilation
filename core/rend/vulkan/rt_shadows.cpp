@@ -20,6 +20,8 @@
 #include "compiler.h"
 #include "hw/pvr/ta_ctx.h"
 #include "hw/sh4/aot/aot_rt_capture.h"
+#include "hw/sh4/aot/aot_game.h"
+#include <string>
 #include "cfg/option.h"
 #include <array>
 #include <cmath>
@@ -45,6 +47,7 @@ layout (push_constant) uniform pushBlock
 	vec4 pixToPvrY;
 	vec4 proj;			// fx, fy, cx, cy
 	vec4 light;			// direction towards the light, w = shadow intensity
+	vec4 up;			// world up direction, w = 1 if known
 } pc;
 
 layout (location = 0) out vec4 FragColor;
@@ -86,6 +89,11 @@ void main()
 	vec3 L = normalize(pc.light.xyz);
 	if (dot(n, L) <= 0.05)
 		return;		// facing away from the light: already dark in the game's own shading
+	// Receivers: horizontal surfaces (court, ground, seats). Characters and objects are already
+	// lit by the game (vertex lighting), and their flat triangles would show as facets.
+	float receiver = pc.up.w > 0.0 ? smoothstep(0.88, 0.96, dot(n, pc.up.xyz)) : 1.0;
+	if (receiver == 0.0)
+		return;
 
 	// Soft shadows: rays spread over a cone the size of a light source (~0.7 deg), the pattern
 	// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions
@@ -110,7 +118,7 @@ void main()
 		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT)
 			blocked += 1.0;
 	}
-	FragColor = vec4(vec3(1.0 - pc.light.w * blocked / float(RAYS)), 1.0);
+	FragColor = vec4(vec3(1.0 - pc.light.w * receiver * blocked / float(RAYS)), 1.0);
 }
 )";
 
@@ -120,6 +128,7 @@ struct RTPushConstants
 	float pixToPvrY[4];
 	float proj[4];
 	float light[4];
+	float up[4];
 };
 
 static constexpr u32 DescSetCount = 16;
@@ -132,10 +141,11 @@ bool VulkanRTShadows::active()
 {
 	if (!config::RayTracing || !VulkanContext::Instance()->SupportsRayQuery())
 		return false;
-	static bool hooked = false;
-	if (!hooked)
+	// (re)attach to the running game
+	static std::string gameId;
+	if (aot_game_id() != gameId)
 	{
-		hooked = true;
+		gameId = aot_game_id();
 		aot_rt_enable(true);
 	}
 	return aot_rt_camera().valid;
@@ -422,6 +432,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::ImageView colorView
 	pc.proj[0] = cam.fx; pc.proj[1] = cam.fy; pc.proj[2] = cam.cx; pc.proj[3] = cam.cy;
 	pc.light[0] = cam.light[0]; pc.light[1] = cam.light[1]; pc.light[2] = cam.light[2];
 	pc.light[3] = 0.45f;	// shadow intensity
+	pc.up[0] = cam.up[0]; pc.up[1] = cam.up[1]; pc.up[2] = cam.up[2]; pc.up[3] = cam.upValid ? 1.f : 0.f;
 
 	res->framebuffer = device.createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(),
 			*renderPass, colorView, extent.width, extent.height, 1));

@@ -258,6 +258,7 @@ struct rend_context
 	FB_W_CTRL_type fb_W_CTRL;
 	u32 framebufferWidth;
 	u32 framebufferHeight;
+	int rttScale = 1;	// RTT rendered at this multiple of the native size (see getRttUpscale)
 	int swapInterval;
 	
 	RGBAColor fog_clamp_min;

@@ -1,8 +1,10 @@
 #include "glcache.h"
 #include "gles.h"
 #include "hw/pvr/pvr_mem.h"
+#include "rend/hires_rtt.h"
 
 #include <memory>
+#include <unordered_map>
 
 GlTextureCache TexCache;
 void (TextureCacheData::*TextureCacheData::uploadToGpu)(int, int, const u8 *, bool, bool) = &TextureCacheData::UploadToGPUGl2;
@@ -148,6 +150,171 @@ bool TextureCacheData::Delete()
 	return true;
 }
 
+// High-resolution render-to-texture (RenderToTextureBuffer with rend_context::rttScale > 1), see rend/hires_rtt.h
+namespace {
+
+struct GlHiresRtt
+{
+	GLuint texture = 0;		// the rendered pass
+	int width = 0;			// rendered size
+	int height = 0;
+	int scale = 1;
+	std::unordered_map<u64, std::unique_ptr<TextureCacheData>> views;	// one per sampled texture size
+
+	~GlHiresRtt();
+};
+
+struct PooledRttTexture
+{
+	GLuint texture;
+	int width;
+	int height;
+	u32 frame;		// when it was released
+};
+
+HiresRttRegistry<GlHiresRtt> hiresRtts;
+std::vector<PooledRttTexture> rttTexturePool;
+GLuint hiresFbo;
+
+// Keeps a texture for the next passes or views of the same size
+void recycleRttTexture(GLuint texture, int width, int height)
+{
+	// Full: drop the oldest, it may be of a size no longer used (resolution change)
+	if (rttTexturePool.size() >= 8)
+	{
+		glcache.DeleteTextures(1, &rttTexturePool.front().texture);
+		rttTexturePool.erase(rttTexturePool.begin());
+	}
+	rttTexturePool.push_back({ texture, width, height, FrameCount });
+}
+
+GlHiresRtt::~GlHiresRtt()
+{
+	for (auto& it : views)
+		if (it.second->texID != texture)
+			// key: sampled texture size (see HiresRttRegistry::viewKey)
+			recycleRttTexture(it.second->texID, (int)(it.first & 0xffff) * scale, (int)((it.first >> 16) & 0xffff) * scale);
+	recycleRttTexture(texture, width, height);
+}
+
+GLuint takePooledRttTexture(int width, int height)
+{
+	for (auto it = rttTexturePool.begin(); it != rttTexturePool.end(); ++it)
+	{
+		// Not right away: the frames still in the GPU queue may sample it, and rendering to it would stall
+		if (it->width != width || it->height != height || FrameCount - it->frame < 2)
+			continue;
+		GLuint texture = it->texture;
+		rttTexturePool.erase(it);
+		return texture;
+	}
+	return 0;
+}
+
+// Box-filters the high-resolution pass down to the native size with the GPU mipmap chain
+void readHiresRtt(u8 *dst, u32 w, u32 h, int scale)
+{
+	GLint level = 0;
+	while ((1 << level) < scale)
+		level++;
+	GLuint texture = gl.rtt.framebuffer->getTexture();
+	if (hiresFbo == 0)
+		glGenFramebuffers(1, &hiresFbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, hiresFbo);
+	glcache.BindTexture(GL_TEXTURE_2D, texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
+	glGenerateMipmap(GL_TEXTURE_2D);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, level);
+	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+	// Only the full-size image is sampled
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+}
+
+void storeHiresRtt(u32 texAddress, u32 w, u32 h, int scale)
+{
+	auto& e = hiresRtts.store(*gl.rendContext, texAddress, w, h, scale);
+	e.data = std::make_unique<GlHiresRtt>();
+	e.data->width = gl.rendContext->framebufferWidth;
+	e.data->height = gl.rendContext->framebufferHeight;
+	e.data->scale = scale;
+	e.data->texture = gl.rtt.framebuffer->detachTexture();
+	// RGB565 has no alpha: the VRAM copy reads back opaque, so make the big one opaque too
+	glcache.BindTexture(GL_TEXTURE_2D, e.data->texture);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, e.packmode == 1 ? GL_ONE : GL_ALPHA);
+}
+
+TextureCacheData *getHiresRtt(TSP tsp, TCW tcw)
+{
+	auto *e = hiresRtts.find(tsp, tcw);
+	if (e == nullptr)
+		return nullptr;
+	std::unique_ptr<TextureCacheData>& view = e->data->views[hiresRtts.viewKey(tsp, tcw)];
+	if (!view)
+	{
+		// Texture of the sampled size with the rendered area at the top left, as in VRAM
+		auto tex = std::make_unique<TextureCacheData>(tsp, tcw, 0);
+		const int texW = (8 << tsp.TexU) * e->scale;
+		const int texH = (8 << tsp.TexV) * e->scale;
+		if (texW == e->data->width && texH == e->data->height)
+		{
+			tex->texID = e->data->texture;
+		}
+		else
+		{
+			tex->texID = takePooledRttTexture(texW, texH);
+			if (tex->texID == 0)
+			{
+				tex->texID = glcache.GenTexture();
+				glcache.BindTexture(GL_TEXTURE_2D, tex->texID);
+				glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texW, texH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+			}
+			glcache.BindTexture(GL_TEXTURE_2D, tex->texID);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, e->packmode == 1 ? GL_ONE : GL_ALPHA);
+			GLint drawFbo, readFbo;
+			glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &drawFbo);
+			glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &readFbo);
+			if (hiresFbo == 0)
+				glGenFramebuffers(1, &hiresFbo);
+			// Clear it on the GPU (the area outside the pass reads as black, as in VRAM after a reset)
+			glBindFramebuffer(GL_FRAMEBUFFER, hiresFbo);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex->texID, 0);
+			GLboolean colorMask[4];
+			glGetBooleanv(GL_COLOR_WRITEMASK, colorMask);
+			glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+			glcache.Disable(GL_SCISSOR_TEST);
+			glcache.ClearColor(0.f, 0.f, 0.f, 0.f);
+			glClear(GL_COLOR_BUFFER_BIT);
+			glColorMask(colorMask[0], colorMask[1], colorMask[2], colorMask[3]);
+			// Then copy the pass to the top left
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, e->data->texture, 0);
+			glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, std::min(texW, e->data->width), std::min(texH, e->data->height));
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, drawFbo);
+			glBindFramebuffer(GL_READ_FRAMEBUFFER, readFbo);
+		}
+		tex->dirty = 0;
+		view = std::move(tex);
+	}
+	return view.get();
+}
+
+} // namespace
+
+void termHiresRtt()
+{
+	hiresRtts.clear();
+	for (const PooledRttTexture& t : rttTexturePool)
+		glcache.DeleteTextures(1, &t.texture);
+	rttTexturePool.clear();
+	if (hiresFbo != 0)
+		glDeleteFramebuffers(1, &hiresFbo);
+	hiresFbo = 0;
+}
+
 GLuint BindRTT(bool withDepthBuffer)
 {
 	GLenum channels, format;
@@ -191,10 +358,25 @@ GLuint BindRTT(bool withDepthBuffer)
 
 	gl.rtt.framebuffer.reset();
 
-	// Create a texture for rendering to
-	GLuint texture = glcache.GenTexture();
-	glcache.BindTexture(GL_TEXTURE_2D, texture);
-	glTexImage2D(GL_TEXTURE_2D, 0, channels, fbw, fbh, 0, channels, format, 0);
+	GLuint texture = 0;
+	if (gl.rendContext->rttScale > 1)
+	{
+		// High-resolution pass: 8-bit RGBA whatever the format, box-filtered down in ReadRTTBuffer
+		texture = takePooledRttTexture(fbw, fbh);
+		if (texture == 0)
+		{
+			texture = glcache.GenTexture();
+			glcache.BindTexture(GL_TEXTURE_2D, texture);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, fbw, fbh, 0, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+		}
+	}
+	else
+	{
+		// Create a texture for rendering to
+		texture = glcache.GenTexture();
+		glcache.BindTexture(GL_TEXTURE_2D, texture);
+		glTexImage2D(GL_TEXTURE_2D, 0, channels, fbw, fbh, 0, channels, format, 0);
+	}
 
 	gl.rtt.framebuffer = std::make_unique<GlFramebuffer>((int)fbw, (int)fbh, withDepthBuffer, texture);
 
@@ -205,8 +387,9 @@ GLuint BindRTT(bool withDepthBuffer)
 
 void ReadRTTBuffer()
 {
-	u32 w = gl.rendContext->framebufferWidth;
-	u32 h = gl.rendContext->framebufferHeight;
+	const int scale = std::max(1, gl.rendContext->rttScale);
+	u32 w = gl.rendContext->framebufferWidth / scale;
+	u32 h = gl.rendContext->framebufferHeight / scale;
 
 	const u8 fb_packmode = gl.rendContext->fb_W_CTRL.fb_packmode;
 	const u32 tex_addr = gl.rendContext->fb_W_SOF1 & VRAM_MASK;
@@ -237,6 +420,7 @@ void ReadRTTBuffer()
 		glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &color_type);
 
 		if (fb_packmode == 1
+				&& scale == 1
 				&& linestride == w * 2
 				&& color_fmt == GL_RGB
 				&& color_type == GL_UNSIGNED_SHORT_5_6_5
@@ -253,9 +437,14 @@ void ReadRTTBuffer()
 			tmp_buf.init(w, h);
 
 			u8 *p = (u8 *)tmp_buf.data();
-			glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
+			if (scale > 1)
+				readHiresRtt(p, w, h, scale);
+			else
+				glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, p);
 
 			WriteTextureToVRam(w, h, p, dst, gl.rendContext->fb_W_CTRL, linestride, gl.rendContext->fbClip);
+			if (scale > 1)
+				storeHiresRtt(tex_addr, w, h, scale);
 		}
 		glCheck();
 	}
@@ -278,6 +467,20 @@ void ReadRTTBuffer()
 
 BaseTextureCacheData *OpenGLRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 {
+	if (!hiresRtts.empty())
+	{
+		// Without the VRAM copy (option turned off), passes no longer replace or invalidate the entries
+		if (!config::RenderToTextureBuffer || !config::RttHiRes)
+		{
+			hiresRtts.clear();
+		}
+		else
+		{
+			TextureCacheData *hires = getHiresRtt(tsp, tcw);
+			if (hires != nullptr)
+				return hires;
+		}
+	}
 	//lookup texture
 	TextureCacheData* tf = TexCache.getTextureCacheData(tsp, tcw, area);
 

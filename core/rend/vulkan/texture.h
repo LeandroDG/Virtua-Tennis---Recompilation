@@ -92,6 +92,7 @@ private:
 	friend class TextureDrawer;
 	friend class OITTextureDrawer;
 	friend class TextureCache;
+	friend class HiresRttCache;
 };
 
 class SamplerManager

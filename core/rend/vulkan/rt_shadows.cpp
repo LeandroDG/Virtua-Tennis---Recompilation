@@ -454,7 +454,7 @@ bool VulkanRTShadows::active()
 		gameId = aot_game_id();
 		supported = aot_rt_enable(true);
 	}
-	return supported;
+	return supported && aot_rt_mode_on();
 }
 
 namespace {
@@ -730,19 +730,6 @@ void VulkanRTShadows::createShadowImages(u32 width, u32 height)
 	addImage->Init(width, height, vk::Format::eR8G8B8A8Unorm, usage, "RT ADD");
 	std::array<vk::ImageView, 2> views = { mulImage->GetImageView(), addImage->GetImageView() };
 	shadowFramebuffer = getDevice().createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(), *shadowRenderPass, views, width, height, 1));
-}
-
-namespace {
-// Effects (VNBA_RT_FX=bitmask overrides, for comparisons): 1 sun shadows on the ground, 2 sun
-// shadows on players and objects, 4 ambient occlusion, 8 bounce light
-u32 rtEffects()
-{
-	static u32 effects = [] {
-		const char *v = getenv("VNBA_RT_FX");
-		return v != nullptr ? (u32)strtoul(v, nullptr, 0) : 0x0fu;
-	}();
-	return effects;
-}
 }
 
 namespace {
@@ -1151,7 +1138,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		return;
 	}
 
-	const u32 effects = rtEffects();
+	const u32 effects = aot_rt_effects();
 	const bool readsColor = colorImage && (effects & 8) != 0;
 	vk::DescriptorSet descSet = descSets[descIndex];
 	descIndex = (descIndex + 1) % DescSetCount;

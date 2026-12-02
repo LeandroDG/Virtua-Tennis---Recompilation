@@ -24,6 +24,7 @@
 #include "emulator.h"
 #include "hw/maple/maple_devs.h"
 #include "mouse.h"
+#include "hw/sh4/aot/aot_rt_capture.h"
 
 #include <algorithm>
 #include <mutex>
@@ -142,6 +143,10 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 		case EMU_BTN_SCREENSHOT:
 			if (pressed)
 				gui_takeScreenshot();
+			break;
+		case EMU_BTN_RT_MODE:
+			if (pressed && !gui_is_open())
+				aot_rt_cycle_mode();
 			break;
 		case DC_AXIS_LT:
 			if (port >= 0)

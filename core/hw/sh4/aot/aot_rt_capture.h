@@ -39,6 +39,14 @@ struct RtCamera
 // Starts following the running game's draw calls (Virtua Tennis and Virtua Tennis 2).
 // Returns false if the game isn't supported.
 bool aot_rt_enable(bool enable);
+// Ray tracing modes, cycled with a key (EMU_BTN_RT_MODE): all effects, off (the game's own
+// shadows), and subsets of the effects
+void aot_rt_cycle_mode();
+// false in the "off" mode
+bool aot_rt_mode_on();
+// Effects of the current mode: 1 sun shadows on the ground, 2 sun shadows on players and objects,
+// 4 ambient occlusion, 8 bounce light (VNBA_RT_FX overrides the first mode's)
+u32 aot_rt_effects();
 // Emulation thread, when a TA list is handed to the renderer: keeps the camera of that list's
 // draw calls for key (the list's rend_context)
 void aot_rt_latch(const void *key);

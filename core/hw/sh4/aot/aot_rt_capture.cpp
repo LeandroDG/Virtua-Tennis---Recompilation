@@ -27,8 +27,10 @@
 #include "hw/sh4/sh4_mem.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
+#include "oslib/oslib.h"
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -325,6 +327,51 @@ void aot_rt_frame(bool rayTracing, const void *key)
 		prevPolyHook = vnba_poly_hook;
 		vnba_poly_hook = rtPolyHook;
 	}
+}
+
+namespace {
+struct RtMode
+{
+	const char *name;
+	u32 effects;
+	bool on;
+};
+constexpr RtMode RtModes[] {
+	{ "Ray tracing: all effects", 0x0f, true },
+	{ "Ray tracing: off (game shadows)", 0, false },
+	{ "Ray tracing: sun shadows on the ground", 0x01, true },
+	{ "Ray tracing: sun shadows (ground and bodies)", 0x03, true },
+	{ "Ray tracing: shadows and occlusion (no bounce light)", 0x07, true },
+	{ "Ray tracing: ambient occlusion only", 0x04, true },
+	{ "Ray tracing: bounce light only", 0x08, true },
+	{ "Ray tracing: no effects (shadows removed)", 0, true },
+};
+// (VNBA_RT_MODE: the initial one)
+std::atomic<int> rtMode { [] {
+	const char *v = getenv("VNBA_RT_MODE");
+	return v != nullptr ? std::clamp(atoi(v), 0, (int)std::size(RtModes) - 1) : 0;
+}() };
+}
+
+void aot_rt_cycle_mode()
+{
+	const int mode = (rtMode + 1) % (int)std::size(RtModes);
+	rtMode = mode;
+	NOTICE_LOG(RENDERER, "%s", RtModes[mode].name);
+	os_notify(RtModes[mode].name, 2000);
+}
+
+bool aot_rt_mode_on()
+{
+	return RtModes[rtMode].on;
+}
+
+u32 aot_rt_effects()
+{
+	static const char *env = getenv("VNBA_RT_FX");
+	if (rtMode == 0 && env != nullptr)
+		return (u32)strtoul(env, nullptr, 0);
+	return RtModes[rtMode].effects;
 }
 
 bool aot_rt_is_net(u32 tsp, u32 tcw)

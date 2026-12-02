@@ -1,13 +1,15 @@
 """One-shot HD texture pack builder for Virtua Tennis / Virtua Tennis 2 (Flycast custom textures).
 
-  python build_pack.py <rom zip> --data <Flycast data dir> [--model 4x-UltraSharpV2.safetensors] [--work DIR]
+  python build_pack.py <rom zip> --data <Flycast data dir> [--model 4x-UltraSharpV2.safetensors]
+                       [--face-model codeformer.pth] [--work DIR]
 
 Steps (all deterministic for a given ROM, model and GPU):
   1. extract.py   ROM zip -> original textures + manifest (hash list per image)
   2. alphaprep    bleed colours under transparent pixels
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
-  5. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sources keep the original image)
+  5. facefix.py   player faces only: face model blended over the upscale (with --face-model)
+  6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sources keep the original image)
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
 """
 import argparse
@@ -28,6 +30,7 @@ def main():
     ap.add_argument('rom')
     ap.add_argument('--data', required=True, help='Flycast data directory (contains textures/)')
     ap.add_argument('--model', help='spandrel-compatible 4x model; omit to install the original textures')
+    ap.add_argument('--face-model', help='CodeFormer/GFPGAN weights for the player face textures (needs --model)')
     ap.add_argument('--work', help='work directory (default: next to the ROM)')
     a = ap.parse_args()
     work = a.work or os.path.splitext(os.path.abspath(a.rom))[0] + '-textures'
@@ -39,6 +42,8 @@ def main():
         run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', prep, '-o', up)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
         images = final
+        if a.face_model:
+            run(os.path.join(HERE, 'facefix.py'), orig, final, final, '--model', a.face_model)
     run(os.path.join(HERE, 'install.py'), orig, images, a.data, '--keep-original', 'kyaku')
 
 

@@ -7,7 +7,7 @@ locally, and named by the hash Flycast computes for them at runtime.
 ```
 pip install numpy pillow xxhash scipy            # extraction + install
 pip install torch spandrel                        # only for upscaling (CUDA GPU recommended)
-python build_pack.py vtenis2c.zip --data <emulator data dir> --model 4x-UltraSharpV2.safetensors
+python build_pack.py vtenis2c.zip --data <emulator data dir> --model 4x-UltraSharpV2.safetensors     --face-model codeformer.pth                     # optional: face model on the player faces only
 ```
 
 Then turn on **Custom Textures** in Video settings (`rend.CustomTextures = yes`). Without `--model` the
@@ -31,6 +31,20 @@ Upscaler: 4x-UltraSharpV2 gave the cleanest faces, clothes and text of the model
 RealWebPhoto v4, FSDedither). VT2's crowd cut-outs (`*kyaku*` sources) keep their original texture: they are
 tiny with dark edges, and upscaling them only sharpened the halos.
 
+## Player faces
+
+With `--face-model`, `facefix.py` runs a face restoration model (CodeFormer, or GFPGAN) on the player face
+textures only; hands, bodies and everything else keep the general upscale. The faces are front-facing
+photos stretched to the head mesh UVs, so each one is mapped onto the model's 512x512 face layout with an
+affine transform from three points (eyes and mouth centre, listed per face in `FACES`, measured on the
+original 256x256 texture), restored, and mapped back. Colour variants and copies of a listed face are found
+by image similarity and reuse its points (VT2: 18 faces -> 40 textures; VT1: 8).
+
+Defaults: CodeFormer fidelity 1.0, blended at 50% inside an oval mask, and only the detail is taken from
+the model: colours below 2 original texels come from the upscale, so skin tone and eye colour do not
+change. At full strength the models make the faces generic (green eyes turn blue, faces get airbrushed).
+One VT1 face (`71ab7f7becf8a55e`) is left out: the model painted glasses on it.
+
 ## Validation (attract mode, runtime texture dumps)
 
 - VT2: 2282 images. 224 of 240 dumped hashes are reproduced. The rest are 2 generated 8x8 textures,
@@ -46,5 +60,6 @@ tiny with dark edges, and upscaling them only sharpened the halos.
 - `pvrtex.py`: PVR decode, record sizes, Flycast hash
 - `alphaprep.py`: colour bleed under transparent pixels before upscaling; 1-bit alpha re-threshold after
 - `upscale.py`: spandrel super-resolution with tiling and alpha
+- `facefix.py`: face model on the player face textures
 - `install.py`: hardlinks one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above

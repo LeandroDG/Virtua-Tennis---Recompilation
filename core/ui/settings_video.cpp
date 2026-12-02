@@ -130,7 +130,11 @@ void gui_settings_video()
         	ImGui::NextColumn();
         	ImGui::RadioButton(T("Per Pixel"), &renderer, 2);
         	ImGui::SameLine();
+#ifdef VNBA_PRODUCT
+        	ShowHelpMarker(T("Sort transparent polygons per pixel. Slower but accurate.\nNot compatible with ray-traced shadows."));
+#else
         	ShowHelpMarker(T("Sort transparent polygons per pixel. Slower but accurate"));
+#endif
         }
     	ImGui::Columns(1, nullptr, false);
     	switch (renderer)
@@ -147,6 +151,11 @@ void gui_settings_video()
     		perPixel = true;
     		break;
     	}
+#ifdef VNBA_PRODUCT
+    	if (perPixel && renderApi == Vulkan && config::RayTracing)
+    		ImGui::TextColored(ImVec4(1.f, 0.8f, 0.2f, 1.f), "%s",
+    				T("Ray-traced shadows are off with Per Pixel sorting: choose Per Triangle or Per Strip to keep them."));
+#endif
     }
 	ImGui::Spacing();
 
@@ -295,7 +304,7 @@ void gui_settings_video()
     	{
     		DisabledScope _(config::RendererType != RenderType::Vulkan);
     		OptionCheckbox(T("Ray-traced shadows"), config::RayTracing,
-    				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Restart the game after changing it."));
+    				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Not available with Per Pixel transparent sorting. Restart the game after changing it."));
     	}
     	OptionCheckbox(T("Hide arcade HUD"), config::HideArcadeHud,
     			T("Hides the arcade cabinet texts drawn over the game: FREE PLAY, PRESS START BUTTON and the credits.\nThe scoreboard, the power meter and the menus are not affected."));

@@ -64,6 +64,7 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
+		set_button(EMU_BTN_HDTEXTURES, 67);		// F10
 
 		dirty = false;
 	}
@@ -75,6 +76,15 @@ protected:
 	KeyboardDevice(int maple_port, const char* apiName, bool remappable = true)
 		: GamepadDevice(maple_port, apiName, remappable) {
 		refreshName();
+	}
+
+	void addDefaultBindings() override
+	{
+		// F10 toggles HD textures unless the mapping already binds the button or uses F10
+		constexpr u32 F10 = 67;
+		if (input_mapper->get_button_code(0, EMU_BTN_HDTEXTURES) == InputMapping::INVALID_CODE
+				&& input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{F10, InputMapping::InputDef::InputType::BUTTON}}) == EMU_BTN_NONE)
+			input_mapper->set_button(EMU_BTN_HDTEXTURES, F10);
 	}
 
 	void refreshName() override

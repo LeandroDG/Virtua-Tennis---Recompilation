@@ -303,7 +303,7 @@ bool CustomTexture::isTextureReplaced(BaseTextureCacheData* texture)
 
 void CustomTexture::loadCustomTextureAsync(BaseTextureCacheData *texture_data)
 {
-	if (!init())
+	if (suspended || !init())
 		return;
 
 	texture_data->custom_load_in_progress++;

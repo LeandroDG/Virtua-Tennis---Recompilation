@@ -44,6 +44,7 @@ struct ModelSmoothCache
 		std::vector<float> grid;	// grid points (x3) of the valid triangles
 		std::vector<s32> triGrid;	// per triangle: its first grid float, -1 for degenerate triangles
 		std::vector<u8> triSmooth;	// per triangle: curved edges (bit e: corner e to e + 1)
+		std::vector<u8> triOpen;	// per triangle: open edges (not shared within the model)
 	};
 	std::vector<Strip> strips;		// all strips of all meshes, in drawing order
 	int level = 1;

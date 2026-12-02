@@ -327,6 +327,16 @@ void main()
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
 	}
 
+	// Where the net's shadow falls on the court: from the court point behind this pixel along the
+	// view ray, whatever this pixel shows (next to the net's base it mostly shows the net itself)
+	if (pc.ground.z > 0.0 && pc.misc.z < 0.99 && dot(P, pc.up.xyz) < 0.0)
+	{
+		vec3 G = P * (pc.ground.x / dot(P, pc.up.xyz));
+		bool groundNetHit;
+		netTransmission(G + pc.up.xyz * (0.03 + 0.0003 * G.z), normalize(pc.light.xyz), pc.misc.w, 1.0, groundNetHit);
+		if (groundNetHit)
+			netStrength = max(netStrength, 0.004);
+	}
 	MulColor = vec4(mul, netStrength);
 	AddColor = vec4(add, 1.0);
 }
@@ -380,9 +390,15 @@ void main()
 #if BLUR_PASS == 1
 	// The net's shadow, at full resolution, where a low-res neighbour's ray crossed the net
 	float strength = 0.0;
-	for (int y = -1; y <= 1; y++)
-		for (int x = -1; x <= 1; x++)
+	for (int y = -2; y <= 2; y++)
+		for (int x = -2; x <= 2; x++)
 			strength = max(strength, texelFetch(mulTex, ivec2(b) + ivec2(x, y), 0).a);
+	if (strength > 0.0 && onGround)
+	{
+		// the ground: same lighting model as pass 1 (a point in shadow keeps the ambient part)
+		float ndl = dot(pc.up.xyz, normalize(pc.light.xyz));
+		strength = ndl > 0.02 ? 1.0 - pc.misc.z / min(1.0, pc.misc.z + ndl) : 0.0;
+	}
 	if (strength > 0.0 && pc.misc.z < 0.99)
 	{
 		vec3 L = normalize(pc.light.xyz);

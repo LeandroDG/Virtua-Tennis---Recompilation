@@ -1,0 +1,53 @@
+"""One-shot HD texture pack builder for Virtua Tennis / Virtua Tennis 2 (Flycast custom textures).
+
+  python build_pack.py <rom zip> --data <Flycast data dir> [--model 4x-UltraSharpV2.safetensors]
+                       [--face-model codeformer.pth] [--work DIR]
+
+Steps (all deterministic for a given ROM, model and GPU):
+  1. extract.py   ROM zip -> original textures + manifest (hash list per image)
+  2. alphaprep    bleed colours under transparent pixels
+  3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
+  4. alphaprep    re-threshold 1-bit alpha cut-outs
+  5. facefix.py   player faces only: face model blended over the upscale (with --face-model)
+  6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sprites get their alpha edge eroded)
+Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
+"""
+import argparse
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def run(*args):
+    print('>', ' '.join(args), flush=True)
+    subprocess.run([sys.executable, *args], check=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('rom')
+    ap.add_argument('--data', required=True, help='Flycast data directory (contains textures/)')
+    ap.add_argument('--model', help='spandrel-compatible 4x model; omit to install the original textures')
+    ap.add_argument('--face-model', help='CodeFormer/GFPGAN weights for the player face textures (needs --model)')
+    ap.add_argument('--work', help='work directory (default: next to the ROM)')
+    a = ap.parse_args()
+    work = a.work or os.path.splitext(os.path.abspath(a.rom))[0] + '-textures'
+    orig, prep, up, final = (os.path.join(work, d) for d in ('orig', 'prep', 'up', 'final'))
+    run(os.path.join(HERE, 'extract.py'), a.rom, '-o', orig)
+    images = orig
+    if a.model:
+        run(os.path.join(HERE, 'alphaprep.py'), 'prep', orig, prep)
+        run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', prep, '-o', up)
+        run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
+        images = final
+        if a.face_model:
+            run(os.path.join(HERE, 'facefix.py'), orig, final, final, '--model', a.face_model)
+    # the crowd alpha erosion is sized for 4x output; the 1x check pack installs the originals untouched
+    extra = ['--erode-alpha', 'kyaku'] if a.model else []
+    run(os.path.join(HERE, 'install.py'), orig, images, a.data, *extra)
+
+
+if __name__ == '__main__':
+    main()

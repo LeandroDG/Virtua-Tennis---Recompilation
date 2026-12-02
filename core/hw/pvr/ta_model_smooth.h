@@ -52,6 +52,7 @@ struct ModelSmoothCache
 	u32 refreshes = 0, refreshedTriangles = 0;
 	u32 decalStrips = 0;
 	u32 clusterCount = 0;
+	bool flat = false;			// all coplanar: left flat
 };
 
 // One draw call of a model: the model and the game's matrix (XMTRX: model space to (w, x*w, y*w))

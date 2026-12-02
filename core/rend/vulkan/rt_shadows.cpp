@@ -223,7 +223,7 @@ void main()
 		const int RAYS = 4;
 		const float aoRadius = 6.0;		// ~60 cm
 		const float bounceRadius = 40.0;
-		const float contactRadius = 3.0;
+		const float contactRadius = 4.0;	// ~40 cm
 		float occlusion = 0.0;
 		float contact = 0.0;
 		vec3 bounce = vec3(0.0);
@@ -238,8 +238,6 @@ void main()
 			if (t < 0.0)
 				continue;
 			occlusion += max(1.0 - t / aoRadius, 0.0);
-			float k = max(1.0 - t / contactRadius, 0.0);
-			contact += k * k;
 			vec3 hitColor;
 			if (pc.fx.w > 0.0 && colorAt(aoOrigin + dir * t, hitColor))
 				bounce += hitColor;
@@ -248,7 +246,21 @@ void main()
 		mul *= 1.0 - pc.fx.z * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS);
 		// contact shadow on the ground: what touches it (feet, chair legs, a bag) stays grounded
 		// even when the sun shadow falls elsewhere
-		mul *= 1.0 - min(pc.fx.z * 1.6, 0.8) * horizontal * contact / float(RAYS);
+		if (horizontal > 0.0 && pc.fx.z > 0.0)
+		{
+			// a ring of short grazing rays (~20 deg above the ground) finds what stands next to
+			// the point (the hemisphere rays above mostly go up and miss a shoe)
+			const int CONTACT_RAYS = 8;
+			for (int i = 0; i < CONTACT_RAYS; i++)
+			{
+				float a = rot + float(i) * (6.2831853 / float(CONTACT_RAYS));
+				vec3 dir = normalize(t1 * cos(a) + t2 * sin(a) + n * 0.36);
+				float t = traceClosest(aoOrigin, dir, contactRadius);
+				if (t > 0.0)
+					contact += 1.0 - t / contactRadius;
+			}
+			mul *= 1.0 - min(pc.fx.z * 1.8, 0.9) * horizontal * min(contact / float(CONTACT_RAYS) * 2.0, 1.0);
+		}
 		if (pc.fx.w > 0.0)
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
 	}

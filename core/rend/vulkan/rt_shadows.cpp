@@ -860,11 +860,19 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	bool groundValid = false;
 	glm::vec3 upDir(cam.up[0], cam.up[1], cam.up[2]);
 	auto vertexAt = [&](u32 v) { return glm::vec3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]); };
-	// the estimated up direction is ~1 deg off: over a 20 m court that's more than the layers'
-	// spacing. Refined with the area-weighted normal of the nearly horizontal triangles below.
+	// The estimated up direction is ~1 deg off: over a 20 m court that's more than the layers'
+	// spacing. The court isn't even parallel to the other flat surfaces (VT1: the stands' steps are
+	// ~0.5 deg off it), so an average of them won't do: the court is the plane with the largest area
+	// of nearly horizontal triangles below the camera, and its normal is the up direction. (Averaged,
+	// the court's triangles weren't flat enough for the layers below and a step of the stands, out of
+	// view, could pass for the ground, with a different one from frame to frame: the pixels of upright
+	// surfaces at its height, e.g. a band across the umpire chair's box, were taken for the ground.)
+	float groundPlaneH = 0.f;
+	bool groundPlane = false;
 	if (cam.upValid && cam.upAgreeing >= 8)
 	{
-		glm::vec3 sum(0.f);
+		struct Flat { glm::vec3 n; float d, area; size_t i; };
+		std::vector<Flat> flats;
 		for (size_t i = 0; i + 2 < indices.size(); i += 3)
 		{
 			const glm::vec3 p0 = vertexAt(indices[i]), p1 = vertexAt(indices[i + 1]), p2 = vertexAt(indices[i + 2]);
@@ -874,11 +882,50 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				continue;
 			if (glm::dot(nrm, upDir) < 0.f)
 				nrm = -nrm;
-			if (glm::dot(nrm / len, upDir) > 0.99f)
-				sum += nrm;	// (length = 2 x area)
+			nrm /= len;
+			if (glm::dot(nrm, upDir) > 0.99f)
+				flats.push_back({ nrm, glm::dot(nrm, (p0 + p1 + p2) / 3.f), len / 2.f, i });
 		}
-		if (glm::length(sum) > 1.f)
-			upDir = glm::normalize(sum);
+		// candidate planes: the largest triangles'; a triangle is on a plane when its vertices are
+		// within 3 cm of it
+		std::vector<size_t> seeds(flats.size());
+		for (size_t k = 0; k < seeds.size(); k++)
+			seeds[k] = k;
+		const size_t seedCount = std::min<size_t>(seeds.size(), 64);
+		std::partial_sort(seeds.begin(), seeds.begin() + seedCount, seeds.end(),
+				[&](size_t a, size_t b) { return flats[a].area > flats[b].area; });
+		float bestArea = 0.f;
+		glm::vec3 bestSum(0.f);
+		for (size_t s = 0; s < seedCount; s++)
+		{
+			const Flat& seed = flats[seeds[s]];
+			float area = 0.f;
+			glm::vec3 sum(0.f);
+			for (const Flat& f : flats)
+			{
+				if (glm::dot(f.n, seed.n) < 0.9995f)
+					continue;
+				bool on = true;
+				for (int k = 0; k < 3 && on; k++)
+					on = std::abs(glm::dot(seed.n, vertexAt(indices[f.i + k])) - seed.d) < 0.3f;
+				if (on)
+				{
+					area += f.area;
+					sum += f.n * f.area;
+				}
+			}
+			if (area > bestArea)
+			{
+				bestArea = area;
+				bestSum = sum;
+				groundPlaneH = seed.d;
+			}
+		}
+		if (bestArea > 200.f)	// ~2 m2
+		{
+			upDir = glm::normalize(bestSum);
+			groundPlane = true;
+		}
 	}
 	auto flatHeight = [&](u32 a, u32 b, u32 c, float& h, float& area) {
 		const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
@@ -893,7 +940,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		area = len / 2.f;
 		return true;
 	};
-	if (cam.upValid && cam.upAgreeing >= 8)
+	if (groundPlane)
 	{
 		std::map<int, float> layers;
 		for (size_t i = 0; i + 2 < indices.size(); i += 3)
@@ -902,10 +949,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area))
 				layers[(int)std::floor(h / 0.1f)] += area;
 		}
+		// the court's top layer: the largest around the court's plane
+		const int planeBin = (int)std::floor(groundPlaneH / 0.1f);
 		int dominant = 0;
 		float dominantArea = 0.f;
 		for (const auto& [bin, area] : layers)
-			if (area > dominantArea)
+			if (std::abs(bin - planeBin) <= 10 && area > dominantArea)
 			{
 				dominantArea = area;
 				dominant = bin;

@@ -253,7 +253,7 @@ private:
 		FinishRender(taContext);
 	}
 
-	// Debug: VT_DUMP_FRAMES=<frame>,<frame>,... VT_DUMP_DIR=<dir> saves those frames as 1920-wide PNGs
+	// Debug: VT_DUMP_FRAMES=<frame>,<frame>,... VT_DUMP_DIR=<dir> saves those frames as PNGs (1920 wide, or VT_DUMP_WIDTH)
 	void debugDumpFrame()
 	{
 		static std::vector<u32> frames;
@@ -274,7 +274,7 @@ private:
 		if (frames.empty() || std::find(frames.begin(), frames.end(), FrameCount) == frames.end())
 			return;
 		std::vector<u8> data;
-		int w = 1920, h = 0;
+		int w = getenv("VT_DUMP_WIDTH") ? atoi(getenv("VT_DUMP_WIDTH")) : 1920, h = 0;	// VT_DUMP_WIDTH: output width
 		if (!renderer->GetLastFrame(data, w, h))
 			return;
 		std::string path = dir + "/frame_" + std::to_string(FrameCount) + ".png";

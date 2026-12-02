@@ -21,7 +21,8 @@ no los compartas.
 
 OPCIONES (tecla Tab o el menú)
 - Video: "Panorámico 16:9" (cámara 16:9 real con el marcador y los menús en 4:3),
-  "Antialiasing (FXAA)", Resolución interna (supermuestreo).
+  "Antialiasing (FXAA)", Resolución interna (supermuestreo),
+  "Ocultar textos de arcade" (sin los textos FREE PLAY / PRESS START BUTTON / créditos).
 - General: Región (Japón, EE. UU., Exportación, Corea). La primera vez que uses una región
   hace falta naomi.zip.
 - Menú: Reiniciar, Trucos ("El rival no puede puntuar" facilita terminar el modo Arcade en

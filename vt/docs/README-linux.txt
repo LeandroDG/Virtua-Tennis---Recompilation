@@ -39,7 +39,8 @@ libvt_game.so and data/*_boot_*.state are generated from your files: do not shar
 
 OPTIONS (Tab key or the menu)
 - Video: "Widescreen 16:9" (real 16:9 camera, 4:3 scoreboard and menus),
-  "Antialiasing (FXAA)", Internal Resolution (supersampling).
+  "Antialiasing (FXAA)", Internal Resolution (supersampling),
+  "Hide arcade HUD" (no FREE PLAY / PRESS START BUTTON / credits texts).
 - General: Region (Japan, USA, Export, Korea). naomi.zip is needed the first time a region
   is used.
 - Menu: Reset, Cheats ("Rival can't score" makes it easy to clear the Arcade mode on

@@ -24,6 +24,9 @@
 #include "emulator.h"
 #include "hw/maple/maple_devs.h"
 #include "mouse.h"
+#include "cfg/option.h"
+#include "oslib/oslib.h"
+#include "oslib/i18n.h"
 
 #include <algorithm>
 #include <mutex>
@@ -142,6 +145,13 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 		case EMU_BTN_SCREENSHOT:
 			if (pressed)
 				gui_takeScreenshot();
+			break;
+		case EMU_BTN_HIDE_HUD:
+			if (pressed)
+			{
+				config::HideArcadeHud = !config::HideArcadeHud;
+				os_notify(config::HideArcadeHud ? i18n::T("Arcade HUD: hidden") : i18n::T("Arcade HUD: shown"), 2000);
+			}
 			break;
 		case DC_AXIS_LT:
 			if (port >= 0)
@@ -637,6 +647,7 @@ bool GamepadDevice::find_mapping(int system /* = settings.platform.system */)
 					input_mapper = std::make_shared<InputMapping>(*input_mapper);
 				perGameMapping = perGame;
 				rumblePower = input_mapper->rumblePower;
+				addDefaultBindings();
 				return true;
 			}
 			if (!perGame)

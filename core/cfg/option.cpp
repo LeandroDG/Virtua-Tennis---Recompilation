@@ -69,6 +69,7 @@ RendererOption RendererType;
 Option<bool> UseMipmaps("rend.UseMipmaps", true);
 #ifdef VNBA_PRODUCT
 Option<bool> Widescreen("rend.WideScreen", true);
+Option<int> WidescreenMode("rend.WidescreenMode", -1);
 #else
 Option<bool> Widescreen("rend.WideScreen");
 #endif

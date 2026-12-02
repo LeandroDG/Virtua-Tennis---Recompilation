@@ -778,9 +778,9 @@ void Emulator::unloadGame()
 		// Flush the VMU files to disk
 		mcfg_DestroyDevices(true);
 #ifdef VNBA_PRODUCT
-		// the next game decides again whether it runs in native 16:9 (aot_boot.cpp)
-		extern bool aot_ws_active;
-		aot_ws_active = false;
+		// the next game decides its widescreen mode again (aot_boot.cpp)
+		extern void aot_ws_unload();
+		aot_ws_unload();
 #endif
 		config::Settings::instance().reset();
 		config::Settings::instance().load(false);

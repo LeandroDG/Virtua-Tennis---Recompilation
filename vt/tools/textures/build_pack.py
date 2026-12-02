@@ -44,7 +44,9 @@ def main():
         images = final
         if a.face_model:
             run(os.path.join(HERE, 'facefix.py'), orig, final, final, '--model', a.face_model)
-    run(os.path.join(HERE, 'install.py'), orig, images, a.data, '--erode-alpha', 'kyaku')
+    # the crowd alpha erosion is sized for 4x output; the 1x check pack installs the originals untouched
+    extra = ['--erode-alpha', 'kyaku'] if a.model else []
+    run(os.path.join(HERE, 'install.py'), orig, images, a.data, *extra)
 
 
 if __name__ == '__main__':

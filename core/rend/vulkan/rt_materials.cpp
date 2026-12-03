@@ -272,7 +272,8 @@ void VulkanRTShadows::materialPass(vk::CommandBuffer cmdBuffer, vk::ImageView de
 			if (pp.count < 3 || !pp.pcw.Texture || pp.texture == nullptr)
 				continue;
 			const TexMapTextures *maps = ((const Texture *)pp.texture)->maps;
-			if (maps == nullptr || !maps->forRT() || used >= MatSetsPerFrame)
+			// (over the HD textures only, see texmaps.h)
+			if (maps == nullptr || !maps->forRT() || !pp.texture->is_custom_replaced || used >= MatSetsPerFrame)
 				continue;
 			if (!bound)
 			{

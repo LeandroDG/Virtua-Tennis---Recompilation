@@ -92,8 +92,14 @@ void scan()
 	files.clear();
 	loaded.clear();
 	const std::string game = aot_game_id();
+	scanned = true;
 	if (const char *env = getenv("VNBA_TEXMAPS"))
+	{
+		// (VNBA_TEXMAPS=off: none, for comparisons)
+		if (std::string(env) == "off")
+			return;
 		scanFolder(env);
+	}
 	if (!game.empty())
 	{
 		scanFolder(get_readonly_data_path("texmaps/" + game));

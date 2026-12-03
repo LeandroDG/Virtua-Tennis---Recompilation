@@ -33,8 +33,10 @@ inline const TexMapTextures *polyColourMaps(const PolyParam& pp)
 {
 	if (!pp.pcw.Texture || pp.texture == nullptr || pp.tcw.PixelFmt == PixelBumpMap)
 		return nullptr;
-	const TexMapTextures *maps = ((const Texture *)pp.texture)->maps;
-	return maps != nullptr && maps->forGameShader() ? maps : nullptr;
+	// (over the HD textures only: they are painted over those, and without them not worth it)
+	const Texture *texture = (const Texture *)pp.texture;
+	const TexMapTextures *maps = texture->maps;
+	return maps != nullptr && maps->forGameShader() && texture->is_custom_replaced ? maps : nullptr;
 }
 
 class DescriptorSets

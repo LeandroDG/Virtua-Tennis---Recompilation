@@ -16,7 +16,8 @@
 */
 // Texture maps of our own laid over the game's textures, found by the game texture's hash (the
 // one custom textures use: its content, not its address). The game's texture stays as it is; a
-// map only changes something where its alpha is above 0.
+// map only changes something where its alpha is above 0. Maps are painted over the HD textures
+// (custom textures, same hash) and only used while the HD replacement is on.
 //
 //   <hash>.mul.png  colour multiplier: rgb 128 = x1 (0..255 = x0..x2), alpha = how much
 //   <hash>.add.png  colour added: rgb x alpha
@@ -26,7 +27,7 @@
 //                   darks), alpha = how much (0: the defaults)
 //   <hash>.nrm.png  tangent-space normal map (rgb), alpha = how much
 //
-// Looked up in, by priority: VNBA_TEXMAPS (a folder), data/texmaps/<game>/, the built-in
+// Looked up in, by priority: VNBA_TEXMAPS (a folder; "off": none), data/texmaps/<game>/, the built-in
 // resources texmaps/<game>/. Images are flipped vertically on load,
 // like custom textures, so a map lines up with the dumped texture it was painted over.
 #pragma once

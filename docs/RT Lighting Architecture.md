@@ -378,3 +378,11 @@ default material and the hair heuristic where it covers; the normal is used by o
 
 Normal maps from a texture's own shading: `tools/texmaps/bumpmaps.py` (luminance as height,
 high-passed). First ones: VT1's brick walls.
+
+Over the HD textures only (2026-12-03): the maps are painted over the HD pack's images (same hash)
+and used only while a texture is replaced by its HD image (`is_custom_replaced`); without the HD
+pack they do nothing. `hairmaps.py` finds the hair on the original texture (robust at its size),
+then refines its edge on the HD pixels (the skin model again, per HD pixel, in a band along the
+original mask's edge) and computes the flattening from the HD pixels: maps at the HD size.
+Exceptions marked by eye: `FOREHEAD` (high foreheads) and `EXTRA` (hair the colour can't tell
+from the skin, e.g. Courier's curls).

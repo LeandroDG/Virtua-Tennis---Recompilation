@@ -4,8 +4,13 @@
 import json, sys, os, numpy as np
 from PIL import Image, ImageDraw
 from scipy import ndimage
+# the HD pack the maps are painted over (installed by tools-tex/install.py)
+HD_PACK = {'vt1': 'C:/Users/leand/Documents/VirtuaTennis-Recomp-win64/sandbox/data/textures/_POWER_SMASH_--------------',
+           'vt2': 'C:/Users/leand/Documents/VirtuaTennis-Recomp-win64/sandbox/data/textures/_POWER_SMASH_2_-----------'}
 # (high foreheads: the hair stops higher)
-FOREHEAD = {'5d9960f5': 0.16, '61208173': 0.18}
+FOREHEAD = {'5d9960f5': 0.06, '61208173': 0.05, 'f9c3130b': 0.12, '1f7f03ea': 0.3, 'bac47014': 0.3}
+# (hair the colour can't tell from the skin, marked by eye: rectangles x0, y0, x1, y1 in the texture)
+EXTRA = {'f049932e': [(0.0, 0.05, 0.17, 0.6), (0.83, 0.05, 1.0, 0.6), (0.0, 0.0, 0.3, 0.27), (0.7, 0.0, 1.0, 0.27)]}
 MD = float(os.environ.get('HAIR_MD', '6'))
 
 def hair_mask(a, pure, ears=False):
@@ -26,32 +31,57 @@ def hair_mask(a, pure, ears=False):
     dc = np.sqrt(((chroma - skc) ** 2).sum(2))
     cand = (md > MD) & (lum < 0.72) & ((lum < skl * 0.78) | (dc > 0.07))
     # (thin bridges, eyebrows to the hairline, cut)
-    cand = ndimage.binary_opening(cand, iterations=max(1, w // 64))
+    cand = ndimage.binary_opening(cand, iterations=max(1, w // 128))
     lab, n = ndimage.label(cand)
     border = set(np.unique(lab[:2])) | set(np.unique(lab[:int(h*0.6), :2])) | set(np.unique(lab[:int(h*0.6), -2:]))
     border.discard(0)
     m = np.isin(lab, list(border))
     # only the upper 3/4 (neck and shoulders below)
     m[int(h * 0.8):] = False
-    # (the face's middle third: no lower than the forehead)
-    m[int(h * 0.33):, int(w * 0.22):int(w * 0.78)] = False
     if ears:
         # (the back of the head: the hair is at the top, between the ears)
         keep = np.zeros_like(m); keep[:int(h * 0.45), int(w * 0.2):int(w * 0.8)] = True
         m &= keep
     m = ndimage.binary_closing(np.pad(m, 3, mode='edge'), iterations=2)[3:-3, 3:-3]
     m = ndimage.binary_fill_holes(m) & (lum < 0.72)
+    # (gaps across the hair, a parting, a lighter seam column: closed sideways in the hair's rows)
+    top = np.zeros_like(m); top[:int(h * 0.45)] = True
+    closed = ndimage.binary_closing(np.pad(m, ((0, 0), (w // 16, w // 16)), mode='wrap'),
+                                    structure=np.ones((1, max(3, w // 16)), bool))[:, w // 16:-(w // 16)]
+    m = m | (closed & top)
     if m.mean() < 0.02:
         return np.zeros((h, w), bool)
     return m
 
-def maps(a, m):
+def maps(a, m, hd=None, keep=None):
     soft = np.clip(ndimage.gaussian_filter(np.pad(m.astype(float), 3, mode='edge'), 1.0)[3:-3, 3:-3], 0, 1)
+    if hd is not None:
+        # The mask found on the original, refined on the HD pixels: definite hair inside it, definite
+        # skin outside it, and along its edge (a band a few original texels wide) each HD pixel
+        # classified against the skin (same model as hair_mask, on the HD image)
+        H, W, _ = hd.shape
+        up = lambda x: np.asarray(Image.fromarray((x * 255).astype(np.uint8)).resize((W, H), Image.BILINEAR), float) / 255
+        k = max(1, a.shape[1] // 64)
+        inner = up(ndimage.binary_erosion(m, iterations=k).astype(float)) > 0.5
+        outer = up(ndimage.binary_dilation(m, iterations=k).astype(float)) > 0.5
+        c = hd[int(H*.45):int(H*.72), int(W*.3):int(W*.7)].reshape(-1, 3)
+        mu = np.median(c, 0); dd = np.abs(c - mu).sum(1); c = c[dd < np.percentile(dd, 70)]
+        inv = np.linalg.inv(np.cov(c.T) + np.eye(3) * 2e-4)
+        x = hd.reshape(-1, 3) - c.mean(0)
+        md = np.sqrt(np.einsum('ij,jk,ik->i', x, inv, x)).reshape(H, W)
+        keep_hd = up(keep.astype(float)) > 0.5 if keep is not None else np.zeros((H, W), bool)
+        lumh = hd.mean(2)
+        hairish = (md > MD) & (lumh < 0.72)
+        hairish = ndimage.binary_opening(hairish, iterations=2)
+        m = inner | (outer & (hairish | keep_hd))
+        m = ndimage.binary_fill_holes(m)
+        soft = np.clip(ndimage.gaussian_filter(m.astype(float), 1.5), 0, 1)
+        a = hd
     L = a @ np.array([0.2126, 0.7152, 0.0722])
     lit = m & (L > 0.06)
     base = np.percentile(L[lit], 25) if lit.any() else 0.1
     dark = base < 0.15
-    k, s = (0.35, 0.9) if dark else (0.7, 1.0)
+    k, s = (0.55, 0.95) if dark else (0.75, 1.0)
     target = np.minimum(base + np.maximum(L - base, 0) * k, L) * s
     mul = np.where(L > 1e-3, target / np.maximum(L, 1e-3), 1.0)
     enc = np.clip(mul * 128, 0, 255)
@@ -78,12 +108,24 @@ def run(game, gameid, picks, pure, outdir, sheet, ears=()):
         cut = FOREHEAD.get(v['hashes'][0])
         if cut is not None:
             mk[int(mk.shape[0] * cut):, int(mk.shape[1] * 0.15):int(mk.shape[1] * 0.85)] = False
+        for x0, y0, x1, y1 in EXTRA.get(v['hashes'][0], []):
+            mk[int(mk.shape[0] * y0):int(mk.shape[0] * y1), int(mk.shape[1] * x0):int(mk.shape[1] * x1)] = True
         if not mk.any():
             continue
-        mulimg, matimg, res = maps(a, mk)
+        hdpath = os.path.join(HD_PACK[game], v['hashes'][0] + '.png')
+        hd = np.asarray(Image.open(hdpath).convert('RGB'), float) / 255 if os.path.exists(hdpath) else None
+        if hd is None:
+            print('no HD texture for', v['hashes'][0])
+        keep = np.zeros_like(mk)
+        for x0, y0, x1, y1 in EXTRA.get(v['hashes'][0], []):
+            keep[int(mk.shape[0] * y0):int(mk.shape[0] * y1), int(mk.shape[1] * x0):int(mk.shape[1] * x1)] = True
+        mulimg, matimg, res = maps(a, mk, hd, keep)
+        if hd is not None:
+            a = hd
         for hsh in sorted(set(v['hashes'])):
             Image.fromarray(mulimg, 'RGBA').save(f'{outdir}/{hsh}.mul.png', optimize=True)
             Image.fromarray(matimg, 'RGBA').save(f'{outdir}/{hsh}.mat.png', optimize=True)
+        mk = np.asarray(Image.fromarray(mk.astype(np.uint8) * 255).resize(a.shape[1::-1]), bool)
         vis = (a * 255).astype(np.uint8).copy()
         vis[mk] = (vis[mk] * 0.45 + np.array([255, 0, 0]) * 0.55).astype(np.uint8)
         tiles.append((v['hashes'][0], [(a*255).astype(np.uint8), vis, (res*255).astype(np.uint8)]))

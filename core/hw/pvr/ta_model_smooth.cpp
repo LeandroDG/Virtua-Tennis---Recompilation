@@ -924,6 +924,10 @@ u32 seamBits(u32 draw, u32 strip, u32 tri, const ModelSmoothCache::Strip& s)
 
 void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 {
+	// (cells are kept between lists to reuse their storage; start over before the map grows large,
+	// never after filling it, or that list would find no strips)
+	if (byCell.size() > 65536)
+		byCell.clear();
 	for (auto& [key, list] : byCell)
 		list.clear();
 	for (u32 d = 0; d < draws.size(); d++)
@@ -937,8 +941,6 @@ void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 				byCell[cellKey(p.x, p.y)].push_back({ d, s });
 		}
 	}
-	if (byCell.size() > 65536)
-		byCell.clear();
 	smoothedStrips.resize(draws.size());
 	for (u32 d = 0; d < draws.size(); d++)
 		smoothedStrips[d].assign(draws[d].model->strips.size(), 0);

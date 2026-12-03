@@ -59,6 +59,10 @@ constexpr u8 DrawModelBSig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x22, 0x4F, 0x03, 0x6E,
 constexpr int MaxLevel = 5;
 // one more subdivision step per this many pixels of on-screen radius (at the output resolution)
 constexpr float PixelsPerLevel = 50.f;
+// smaller models count as this big: the parts of a player (radius 0.4 to 3.3 in VT2) then get the
+// same level, and their curved surfaces meet without T-junctions (pinholes where a sleeve meets the
+// torso when they were tessellated 4 and 5 times)
+constexpr float MinLevelRadius = 4.f;
 
 int fixedLevel = -1;	// VNBA_MODEL_SMOOTH
 bool relight;	// VNBA_MODEL_SMOOTH_RELIGHT=1: experimental
@@ -109,7 +113,7 @@ int drawLevel(u32 model, const float *m)
 	float ys = 0.f;
 	for (int i = 0; i < 3; i++)
 		ys += (r2[i] - k * r0[i]) * (r2[i] - k * r0[i]);
-	const float radiusPx = r * std::sqrt(ys) / w * config::RenderResolution / 480.f;
+	const float radiusPx = std::max(r, MinLevelRadius) * std::sqrt(ys) / w * config::RenderResolution / 480.f;
 	return std::clamp(1 + (int)(radiusPx / PixelsPerLevel), 1, MaxLevel);
 }
 

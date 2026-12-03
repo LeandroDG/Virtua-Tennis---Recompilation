@@ -10,7 +10,9 @@ pip install torch spandrel                        # only for upscaling (CUDA GPU
 python build_pack.py vtenis2c.zip --data <emulator data dir> --model 4x-UltraSharpV2.safetensors     --face-model codeformer.pth                     # optional: face model on the player faces only
 ```
 
-Then turn on **Custom Textures** in Video settings (`rend.CustomTextures = yes`). Without `--model` the
+Then turn on **Custom Textures** in Video settings (`rend.CustomTextures = yes`). Leave **Preload Custom
+Textures** off (the default): textures load on demand. Preloading the whole pack takes about 10 s and 3 GB
+of RAM for VT2 (1.3 GB for VT1). Without `--model` the
 original textures are installed 1:1, which is a quick way to check that every texture is replaced and the
 game still looks identical.
 

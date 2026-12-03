@@ -121,6 +121,10 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 			RawStrip strip;
 			strip.translucent = ((pcw >> 24) & 7) == ListType_Translucent;
 			strip.overlay = strip.translucent || ((pcw >> 24) & 7) == ListType_Punch_Through;
+			// the mesh's colour type says how the library draws it: intensity (2, 3) is lit from the
+			// vertex normals; packed or floating colour (0, 1) is pre-lit, and the record keeps the
+			// vertex colour where the normal would be (VT2's mouth insides, most VT1 scenery)
+			strip.noNormals = ((pcw >> 4) & 3) < 2;
 			for (u32 i = 0; i < count; i++)
 			{
 				if (triList && i > 0 && i % 3 == 0 && strips != nullptr)
@@ -128,7 +132,7 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 					RawStrip next;
 					next.translucent = strip.translucent;
 					next.overlay = strip.overlay;
-					// (each triangle of a list is checked on its own)
+					next.noNormals = ((pcw >> 4) & 3) < 2;
 					strips->push_back(std::move(strip));
 					strip = std::move(next);
 				}
@@ -152,11 +156,10 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 				{
 					float f[6];
 					memcpy(f, &mem_b[rec & RAM_MASK], sizeof(f));
-					// pre-lit parts keep their colour where the normal would be (VT2's mouth
-					// insides: 0xFF77xxxx, about -3e38): no normal, and the strip stays as it is
+					// (and a lit mesh may still have a few unusable normals: one VT1 mesh has zeros)
 					V3 n { f[3], f[4], f[5] };
 					const float len2 = n.dot(n);
-					if (!(len2 > 0.25f && len2 < 4.f))
+					if (strip.noNormals || !(len2 > 0.25f && len2 < 4.f))
 					{
 						n = { 0.f, 0.f, 0.f };
 						strip.noNormals = true;

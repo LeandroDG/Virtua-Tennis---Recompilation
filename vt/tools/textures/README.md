@@ -40,6 +40,13 @@ meet on a model (face and neck, sleeve and arm) the seam showed more than in the
 keeps only the upscale's detail finer than 2 original texels and takes the coarser colour from the original,
 so neighbouring textures match again as they do in the original.
 
+## Font atlases
+
+Some fonts pack glyphs edge to edge and the game cuts each glyph with a point-sampled rectangle. Upscaling
+the whole atlas bled each glyph's outline across the cell edge, which showed as a thin line next to the
+neighbouring glyph (VT2 ranking money digits). `atlascells.py` upscales those atlases cell by cell, each
+cell padded with its own edge texels, using the cell rectangles the game actually uses (logged at runtime).
+
 ## Player faces
 
 With `--face-model`, `facefix.py` runs a face restoration model (CodeFormer, or GFPGAN) on the player face
@@ -76,6 +83,7 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `pvrtex.py`: PVR decode, record sizes, Flycast hash
 - `alphaprep.py`: colour bleed under transparent pixels before upscaling; 1-bit alpha re-threshold after
 - `upscale.py`: spandrel super-resolution with tiling and alpha
+- `atlascells.py`: font atlases upscaled cell by cell
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player face textures
 - `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells

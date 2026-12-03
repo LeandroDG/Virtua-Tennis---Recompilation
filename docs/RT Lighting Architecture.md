@@ -194,3 +194,55 @@ Frame-to-frame camera motion (`viewToPrevView`) comes from consecutive world mat
 
 Budget (RTX class GPU, ~1080p internal): overlay today ~1-2 ms; target with 4 floodlights + area
 lights + media + denoise <= 4 ms; relight ~4-6 ms; path needs accumulation and is a quality mode.
+
+## Relight and path tracing (design, 2026-12-03)
+
+Goal: light the scene ourselves (sun, sky, the stage's floodlights, neon, screens as real sources,
+indirect light from several bounces) instead of correcting the game's image with shadows.
+
+### The key constraint: the game's colour is already lit
+
+Every pixel is `albedo x E_game`, with the game's irradiance `E_game = min(1, ambient +
+max(0, n.l)) x lightColor` for the models drawn through the NAOMI library (measured by the
+smoothing session: the TA vertex intensity correlates 0.90 with it, using the light block at VT2
+0x0C1CD700 / VT1 0x0C233338), while the scenery chunks (stands, chairs, much of the court) are
+prelit: their colours were baked offline with a similar light.
+
+### Relight by ratio (chosen for the prototype)
+
+No albedo extraction and no RAM patching: per pixel
+
+    E_game  = clamp(ambient + max(0, n.l_game), eps, 1)          (the game's own model)
+    albedo  = colour / E_game
+    result  = albedo x (E_direct + E_indirect) + emission
+
+i.e. the multiply layer becomes `(E_direct + E_indirect) / E_game` and the add layer the emission.
+It treats lit models and prelit scenery the same way (both look like "albedo under the game's
+light"), needs only the pixel's normal (smooth corner normals from RTPrepShader on models, the
+court's up on the ground) and keeps the whole existing pipeline (pass 1 low-res, temporal, pass 2
+upsample/multiply). Rejected for now: forcing the light block's ambient to 1 so the game draws
+albedo (correct for lit models only, prelit scenery would still be lit, and it needs a per-pixel
+lit/prelit classification the TA does not carry).
+
+- `E_direct`: sky (`ambient` of the game, times the hemisphere visibility: the AO rays) + every
+  light of the stage list (the game's sun with its colour; floodlights and lines as unbaked lights:
+  in relight they ADD, nothing is "baked" any more) x visibility (the same `visibility()`).
+- `E_indirect` (path tracing level): one or two bounces. A cosine ray from the pixel; at its hit,
+  radiance = `albedo_hit x E_direct(hit)` with one shadow ray per light sample (next event
+  estimation). `albedo_hit` comes from the screen when the hit is visible (colorAt / E_game at the
+  hit), else a scene average (0.35). The second bounce is approximated by the sky term at the hit.
+  1 path per low-res pixel per frame; the temporal pass accumulates 8-16 frames; then the upsample.
+- Translucents (crowd sprites, glows, HUD, the net) are drawn after the RT pass and are not
+  relit (as today). Off-screen geometry is missing from the BLAS (indirect light from behind the
+  camera is under-estimated): acceptable for a prototype.
+
+### Levels (F3)
+
+5 = relight (direct light with shadows, sky with AO), 6 = path traced (+ indirect). The overlay
+levels 1-4 are unchanged.
+
+### Cost (estimate, RTX 3080, ~1080p low-res pass)
+
+Relight: one shadow ray per light per pixel plus the 4 AO rays (today's cost, ~1-2 ms) plus the
+floodlights/lines (Tokyo ~1 ms). Path traced: + 1 bounce ray + ~2 shadow rays at the hit
+(~1.5-3 ms). Measured with GPU timestamps around the RT pass (VNBA_RT_TIMING=1).

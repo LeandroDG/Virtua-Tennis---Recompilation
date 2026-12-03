@@ -54,6 +54,9 @@ layout (set = 0, binding = 6) uniform sampler2D netTex;
 layout (set = 0, binding = 7, std430) readonly buffer Positions { float vtxPos[]; };
 layout (set = 0, binding = 8, std430) readonly buffer Indices { uint triIdx[]; };
 layout (set = 0, binding = 9, std430) readonly buffer CornerNormals { float cornerN[]; };
+// the court found by the compute shaders: up direction, and its layers (top layer height along up,
+// depth of the layers below it, 1 if found)
+layout (set = 0, binding = 10, std430) readonly buffer Ground { vec4 gUp; vec4 gGround; };
 
 layout (push_constant) uniform pushBlock
 {
@@ -64,8 +67,16 @@ layout (push_constant) uniform pushBlock
 	vec4 up;			// world up direction, w = 1 if known
 	vec4 misc;			// x: full-res pixels per low-res pixel, y: net texture texels per unit (0: no net texture), z: game ambient, w: shadow ray length
 	vec4 fx;			// x/y: horizontal receiver smoothstep on dot(normal, up), z: AO strength, w: bounce strength
-	vec4 ground;		// x: height of the court's top layer along up, y: depth of the layers below it, z: 1 if known
 } pc;
+
+// pc.up, or the court's normal when the court was found; the court's layers (see Ground)
+vec4 UP;
+vec4 GROUND;
+void initGround()
+{
+	UP = gGround.z > 0.0 ? vec4(gUp.xyz, pc.up.w) : pc.up;
+	GROUND = gGround;
+}
 
 #if BLUR_PASS == 0
 layout (location = 0) out vec4 MulColor;
@@ -99,13 +110,13 @@ vec3 viewAt(vec2 pix, float w)
 const float GROUND_BAND = 0.08;
 bool snapGround(inout vec3 P)
 {
-	if (pc.ground.z == 0.0)
+	if (GROUND.z == 0.0)
 		return false;
-	float h = dot(P, pc.up.xyz);
-	float d = h - pc.ground.x;
-	if (d <= -pc.ground.y || d >= GROUND_BAND || h >= 0.0)
+	float h = dot(P, UP.xyz);
+	float d = h - GROUND.x;
+	if (d <= -GROUND.y || d >= GROUND_BAND || h >= 0.0)
 		return false;
-	P *= pc.ground.x / h;
+	P *= GROUND.x / h;
 	return true;
 }
 
@@ -224,6 +235,7 @@ bool colorAt(vec3 X, out vec3 color)
 // MulColor = sun shadow * ambient occlusion, AddColor = bounce light
 void main()
 {
+	initGround();
 	vec2 lc = floor(gl_FragCoord.xy);
 	vec2 c = lowToFull(lc);
 	float w = wAt(c);
@@ -252,7 +264,7 @@ void main()
 	// horizontal surfaces: court, ground, seats (none until the up direction is known, e.g. right
 	// after a scene change)
 	float horizontal = 0.0;
-	if (pc.up.w > 0.0)
+	if (UP.w > 0.0)
 	{
 		// Next to an object standing on the ground (a shoe), the neighbour chosen above can be on the
 		// object: the ground pixels around it would get its normal and no shadow, a light gap that
@@ -261,16 +273,16 @@ void main()
 		vec3 xs[2] = vec3[2](wr != 0.0 ? viewAt(c + vec2(1, 0), wr) - P : dx, wl != 0.0 ? P - viewAt(c - vec2(1, 0), wl) : dx);
 		vec3 ys[2] = vec3[2](wd != 0.0 ? viewAt(c + vec2(0, 1), wd) - P : dy, wu != 0.0 ? P - viewAt(c - vec2(0, 1), wu) : dy);
 		vec3 bestN = n;
-		float bestUp = dot(n, pc.up.xyz);
+		float bestUp = dot(n, UP.xyz);
 		for (int i = 0; i < 2; i++)
 			for (int j = 0; j < 2; j++)
 			{
 				vec3 m = normalize(cross(xs[i], ys[j]));
 				if (dot(m, P) > 0.0)
 					m = -m;
-				if (dot(m, pc.up.xyz) > bestUp)
+				if (dot(m, UP.xyz) > bestUp)
 				{
-					bestUp = dot(m, pc.up.xyz);
+					bestUp = dot(m, UP.xyz);
 					bestN = m;
 				}
 			}
@@ -281,7 +293,7 @@ void main()
 		{
 			// (the depth steps between the layers would tilt the normal)
 			horizontal = 1.0;
-			n = pc.up.xyz;
+			n = UP.xyz;
 		}
 	}
 	// Players and objects: their smooth surface (the depth gives each triangle its flat normal: the
@@ -403,11 +415,11 @@ void main()
 
 	// Where the net's shadow falls on the court: from the court point behind this pixel along the
 	// view ray, whatever this pixel shows (next to the net's base it mostly shows the net itself)
-	if (pc.ground.z > 0.0 && pc.misc.z < 0.99 && dot(P, pc.up.xyz) < 0.0)
+	if (GROUND.z > 0.0 && pc.misc.z < 0.99 && dot(P, UP.xyz) < 0.0)
 	{
-		vec3 G = P * (pc.ground.x / dot(P, pc.up.xyz));
+		vec3 G = P * (GROUND.x / dot(P, UP.xyz));
 		bool groundNetHit;
-		netTransmission(G + pc.up.xyz * (0.03 + 0.0003 * G.z), normalize(pc.light.xyz), pc.misc.w, 1.0, groundNetHit);
+		netTransmission(G + UP.xyz * (0.03 + 0.0003 * G.z), normalize(pc.light.xyz), pc.misc.w, 1.0, groundNetHit);
 		if (groundNetHit)
 			netStrength = max(netStrength, 0.004);
 	}
@@ -421,6 +433,7 @@ void main()
 // BLUR_PASS 1: multiplied onto the color, 2: added.
 void main()
 {
+	initGround();
 	vec2 c = floor(gl_FragCoord.xy) + 0.5;
 	float w = wAt(c);
 	FragColor = vec4(BLUR_PASS == 1 ? 1.0 : 0.0);
@@ -432,7 +445,7 @@ void main()
 	// Whether this pixel is a horizontal receiver (the ground), like pass 1 decides it: the most
 	// horizontal of the normals from its four pairs of neighbours
 	float horizontal = onGround ? 1.0 : 0.0;
-	if (!onGround && pc.up.w > 0.0)
+	if (!onGround && UP.w > 0.0)
 	{
 		vec3 Pc = viewAt(c, wAt(c));
 		float wr = wAt(c + vec2(1, 0)), wl = wAt(c - vec2(1, 0));
@@ -445,7 +458,7 @@ void main()
 				if ((i == 0 ? wr : wl) != 0.0 && (j == 0 ? wd : wu) != 0.0)
 				{
 					vec3 m = normalize(cross(xs[i], ys[j]));
-					bestUp = max(bestUp, abs(dot(m, pc.up.xyz)));
+					bestUp = max(bestUp, abs(dot(m, UP.xyz)));
 				}
 		horizontal = smoothstep(pc.fx.x, pc.fx.y, bestUp);
 	}
@@ -497,13 +510,13 @@ void main()
 	if (strength > 0.0 && onGround)
 	{
 		// the ground: same lighting model as pass 1 (a point in shadow keeps the ambient part)
-		float ndl = dot(pc.up.xyz, normalize(pc.light.xyz));
+		float ndl = dot(UP.xyz, normalize(pc.light.xyz));
 		strength = ndl > 0.02 ? 1.0 - pc.misc.z / min(1.0, pc.misc.z + ndl) : 0.0;
 	}
 	if (strength > 0.0 && pc.misc.z < 0.99)
 	{
 		vec3 L = normalize(pc.light.xyz);
-		vec3 n = onGround ? pc.up.xyz : vec3(0.0);
+		vec3 n = onGround ? UP.xyz : vec3(0.0);
 		vec3 origin = P + (onGround ? n * (0.03 + 0.0003 * w) : -normalize(P) * (0.3 + 0.002 * w));
 		bool hit;
 		float t = netTransmission(origin, L, pc.misc.w, w * pc.pixToPvrX.x / pc.proj.x, hit);
@@ -516,6 +529,592 @@ void main()
 #endif
 )";
 
+// The frame's opaque casters are built on the GPU from the drawer's buffer (ctx.verts, ctx.idx), one
+// kernel per step (KERNEL), each dispatch reading what the previous ones wrote:
+//  0 unproject: view-space position per vertex (x = NaN outside the w range: the triangles using it
+//    are inactive in the acceleration structure); one extra vertex, always NaN, for inactive triangles
+//  1 bounds: bounding box of the untextured ranges (the 3D tutorial props are left out)
+//  12-13 where each index's strip starts (after a primitive restart or at its range's start): an
+//    inclusive max-scan per block of 256 indices (12), then over the blocks (13). (The opaque
+//    polygons' strips are merged into long ones joined by repeated vertices: scanning back from
+//    each index to its strip's start would cost the square of their length.)
+//  2 strips: triangle j of a range's strips into slot triPrefix + j - 2, or an inactive triangle
+//  3-9 the court (only when the up direction is established): 3 flat triangles below the camera,
+//    4 the 64 largest as candidate planes, 5 the area on each candidate's plane, 6 the court's plane
+//    and the up direction, 7 area per 0.1 unit of height, 8 the court's top layer, 9 the triangles of
+//    the other layers made inactive
+//  10-11 smooth normals per triangle corner: the corners at the same position (to 0.005 units) are
+//    chained in a hash table (10), each corner averages the faces on its chain within 60 deg (11)
+// Same steps and thresholds as the CPU version they replace (apply() before the GPU version).
+static const char RTPrepShader[] = R"(#version 460
+layout (local_size_x = 256) in;
+
+layout (set = 0, binding = 0, std430) readonly buffer MainData { uint mainData[]; };
+struct Range { uint first; uint count; uint idxPrefix; uint triPrefix; uint flags; uint pad0; uint pad1; uint pad2; };
+layout (set = 0, binding = 1, std430) readonly buffer Ranges { Range ranges[]; };
+layout (set = 0, binding = 2, std430) buffer Positions { float pos[]; };
+layout (set = 0, binding = 3, std430) buffer TriIdx { uint triIdx[]; };
+// per range: max of the ordered x/y/z, max of their complement (= -min - 1)
+layout (set = 0, binding = 4, std430) buffer Bounds { int bounds[]; };
+struct Flat { vec4 nd; vec4 at; };	// normal, plane distance; area, triangle (bits)
+layout (set = 0, binding = 5, std430) buffer Flats { Flat flats[]; };
+layout (set = 0, binding = 6, std430) buffer Misc
+{
+	vec4 gUp;		// the court's up direction (w: unused)
+	vec4 gGround;	// top layer height, its depth + 0.1, valid, top of the thin layers above it
+	uint flatCount;
+	uint seedCount;
+	uint groundPlane;
+	int planeBin;
+	float groundPlaneH;
+	float groundLow;
+	uint pad0;
+	uint pad1;
+	uint seeds[64];
+	vec4 seedRes[64];	// area, sum of the area-weighted normals
+	uint hist[44];		// float bits, bins planeBin - 21 .. planeBin + 21
+};
+layout (set = 0, binding = 7, std430) buffer Heads { uint heads[]; };
+layout (set = 0, binding = 8, std430) buffer Next { uint nextCorner[]; };
+layout (set = 0, binding = 9, std430) buffer CornerN { float cornerN[]; };
+// per index: the position where its strip starts, max-scanned within its block of 256
+layout (set = 0, binding = 10, std430) buffer StripScan { int stripScan[]; };
+// per block of 256 indices: the max of the strip starts in it (13: of the previous blocks)
+layout (set = 0, binding = 11, std430) buffer BlockScan { int blockScan[]; };
+
+layout (push_constant) uniform pushBlock
+{
+	uint vertCount;		// (vertex vertCount: the NaN one)
+	uint idxBase;		// ctx.idx in mainData
+	uint rangeCount;
+	uint totalIdx;
+	uint maxTris;
+	uint hashMask;
+	uint vertexWords;	// sizeof(Vertex) / 4
+	uint pad1;
+	vec4 cam;			// cx, cy, fx, fy
+	vec4 up;			// the camera's up estimate
+} pc;
+
+const int HIST_CENTER = 21;
+const int HIST_BINS = 43;
+
+vec3 P(uint v) { return vec3(pos[v * 3u], pos[v * 3u + 1u], pos[v * 3u + 2u]); }
+bool valid(uint v) { return (floatBitsToUint(pos[v * 3u]) & 0x7fffffffu) <= 0x7f800000u; }	// (not NaN)
+bool triActive(uint t) { return triIdx[t * 3u] != pc.vertCount; }
+uint idxAt(uint i) { return mainData[pc.idxBase + i]; }
+
+uint findRange(uint t)
+{
+	uint lo = 0u, hi = pc.rangeCount - 1u;
+	while (lo < hi)
+	{
+		uint mid = (lo + hi + 1u) >> 1;
+		if (ranges[mid].idxPrefix <= t)
+			lo = mid;
+		else
+			hi = mid - 1u;
+	}
+	return lo;
+}
+
+// float <-> int with the same order
+int orderedInt(float f) { int i = floatBitsToInt(f); return i >= 0 ? i : i ^ 0x7fffffff; }
+float orderedFloat(int i) { return intBitsToFloat(i >= 0 ? i : i ^ 0x7fffffff); }
+
+vec3 faceNormal(uint t)
+{
+	vec3 p0 = P(triIdx[t * 3u]), p1 = P(triIdx[t * 3u + 1u]), p2 = P(triIdx[t * 3u + 2u]);
+	return cross(p1 - p0, p2 - p0);	// (length: twice the area)
+}
+
+// A flat horizontal triangle below the camera: its height and area
+bool flatHeight(uint t, vec3 up, out float h, out float area)
+{
+	h = 0.0;
+	area = 0.0;
+	if (!triActive(t))
+		return false;
+	vec3 p0 = P(triIdx[t * 3u]), p1 = P(triIdx[t * 3u + 1u]), p2 = P(triIdx[t * 3u + 2u]);
+	vec3 nrm = cross(p1 - p0, p2 - p0);
+	float len = length(nrm);
+	if (len < 1e-4 || abs(dot(nrm / len, up)) < 0.995)
+		return false;
+	float h0 = dot(p0, up), h1 = dot(p1, up), h2 = dot(p2, up);
+	if (max(h0, max(h1, h2)) - min(h0, min(h1, h2)) > 0.05 || h0 > -3.0)
+		return false;
+	h = (h0 + h1 + h2) / 3.0;
+	area = len / 2.0;
+	return true;
+}
+
+int lroundf(float v) { return int(v >= 0.0 ? floor(v + 0.5) : -floor(-v + 0.5)); }
+// the corner's position to 0.005 units, 21 bits per axis
+uvec2 cornerKey(uint c)
+{
+	vec3 p = P(triIdx[c]) * 200.0;
+	uint qx = uint(lroundf(p.x)) & 0x1fffffu, qy = uint(lroundf(p.y)) & 0x1fffffu, qz = uint(lroundf(p.z)) & 0x1fffffu;
+	return uvec2(qx | (qy << 21), (qy >> 11) | (qz << 10));
+}
+uint hashKey(uvec2 k)
+{
+	uint h = k.x * 0x9E3779B1u ^ (k.y + 0x7F4A7C15u) * 0x85EBCA77u;
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 13;
+	return h & pc.hashMask;
+}
+
+#if KERNEL == 7
+// the court's triangles all fall in a few bins: summed per workgroup first (global atomics on
+// the same addresses from every thread cost ~1 ms)
+shared uint sHist[HIST_BINS];
+void sharedAddFloat(uint i, float v)
+{
+	uint old = sHist[i];
+	while (true)
+	{
+		uint prev = atomicCompSwap(sHist[i], old, floatBitsToUint(uintBitsToFloat(old) + v));
+		if (prev == old)
+			break;
+		old = prev;
+	}
+}
+void globalAddFloat(uint i, float v)
+{
+	uint old = hist[i];
+	while (true)
+	{
+		uint prev = atomicCompSwap(hist[i], old, floatBitsToUint(uintBitsToFloat(old) + v));
+		if (prev == old)
+			break;
+		old = prev;
+	}
+}
+#endif
+
+#if KERNEL == 12 || KERNEL == 13
+shared int scanTmp[256];
+#endif
+#if KERNEL == 4
+shared uint digitHist[256];
+shared uint sPrefix, sMask, sNeed, sGt, sEq;
+#endif
+#if KERNEL == 5
+shared float sArea[256];
+shared vec3 sSum[256];
+#endif
+
+void main()
+{
+	const uint gid = gl_GlobalInvocationID.x;
+#if KERNEL == 0
+	if (gid > pc.vertCount)
+		return;
+	const float NaN = uintBitsToFloat(0x7fc00000u);
+	vec3 p = vec3(NaN);
+	if (gid < pc.vertCount)
+	{
+		float sx = uintBitsToFloat(mainData[gid * pc.vertexWords]);
+		float sy = uintBitsToFloat(mainData[gid * pc.vertexWords + 1u]);
+		float z = uintBitsToFloat(mainData[gid * pc.vertexWords + 2u]);
+		float w = z > 0.0 ? 1.0 / z : 0.0;
+		if (w >= 2.0 && w <= 5000.0)
+			p = vec3((sx - pc.cam.x) * w / pc.cam.z, (sy - pc.cam.y) * w / pc.cam.w, w);
+	}
+	pos[gid * 3u] = p.x;
+	pos[gid * 3u + 1u] = p.y;
+	pos[gid * 3u + 2u] = p.z;
+
+#elif KERNEL == 1
+	if (gid >= pc.totalIdx)
+		return;
+	uint r = findRange(gid);
+	if ((ranges[r].flags & 1u) == 0u)
+		return;
+	uint v = idxAt(ranges[r].first + gid - ranges[r].idxPrefix);
+	if (v >= pc.vertCount || !valid(v))
+		return;
+	vec3 p = P(v);
+	for (int k = 0; k < 3; k++)
+	{
+		int o = orderedInt(p[k]);
+		atomicMax(bounds[r * 6u + uint(k)], o);
+		atomicMax(bounds[r * 6u + 3u + uint(k)], ~o);
+	}
+
+#elif KERNEL == 2
+	if (gid >= pc.totalIdx)
+		return;
+	uint r = findRange(gid);
+	Range R = ranges[r];
+	uint j = gid - R.idxPrefix;
+	if (j < 2u)
+		return;
+	uint slot = R.triPrefix + j - 2u;
+	uvec3 tri = uvec3(pc.vertCount);
+	// The 3D tutorial props (joystick, buttons, the arrow of "how to play") are untextured opaque
+	// models drawn into the scene: they mustn't cast shadows. (The ball, also untextured, is ~1 unit.)
+	bool prop = false;
+	if ((R.flags & 1u) != 0u && bounds[r * 6u] != int(0x80000000u))
+	{
+		float size = -1e30;
+		for (uint k = 0u; k < 3u; k++)
+			size = max(size, orderedFloat(bounds[r * 6u + k]) - orderedFloat(~bounds[r * 6u + 3u + k]));
+		prop = size > 2.0 && size < 50.0;
+	}
+	uint v = idxAt(R.first + j);
+	if (!prop && v < pc.vertCount)
+	{
+		// position in the strip: the indices since the last primitive restart or the range's start
+		const int stripStart = max(stripScan[gid], gl_WorkGroupID.x > 0u ? blockScan[gl_WorkGroupID.x] : -1);
+		const uint s = gid - uint(stripStart);
+		if (s >= 2u)
+		{
+			uint a = idxAt(R.first + j - 2u), b = idxAt(R.first + j - 1u);
+			if ((s & 1u) != 0u)
+			{
+				uint tmp = a;
+				a = b;
+				b = tmp;
+			}
+			if (a != b && b != v && a != v && valid(a) && valid(b) && valid(v))
+				tri = uvec3(a, b, v);
+		}
+	}
+	triIdx[slot * 3u] = tri.x;
+	triIdx[slot * 3u + 1u] = tri.y;
+	triIdx[slot * 3u + 2u] = tri.z;
+
+#elif KERNEL == 3
+	if (gid >= pc.maxTris || !triActive(gid))
+		return;
+	vec3 p0 = P(triIdx[gid * 3u]), p1 = P(triIdx[gid * 3u + 1u]), p2 = P(triIdx[gid * 3u + 2u]);
+	vec3 nrm = cross(p1 - p0, p2 - p0);
+	float len = length(nrm);
+	if (len < 1e-4 || dot(p0, pc.up.xyz) > -3.0)
+		return;
+	if (dot(nrm, pc.up.xyz) < 0.0)
+		nrm = -nrm;
+	nrm /= len;
+	if (dot(nrm, pc.up.xyz) > 0.99)
+	{
+		uint i = atomicAdd(flatCount, 1u);
+		flats[i].nd = vec4(nrm, dot(nrm, (p0 + p1 + p2) / 3.0));
+		flats[i].at = vec4(len / 2.0, uintBitsToFloat(gid), 0.0, 0.0);
+	}
+
+#elif KERNEL == 4
+	// one workgroup: the 64 largest flat triangles (radix select on the area's bits, 8 at a time)
+	const uint F = flatCount;
+	const uint tid = gl_LocalInvocationID.x;
+	if (F <= 64u)
+	{
+		for (uint i = tid; i < F; i += 256u)
+			seeds[i] = i;
+		if (tid == 0u)
+			seedCount = F;
+		return;
+	}
+	if (tid == 0u)
+	{
+		sPrefix = 0u;
+		sMask = 0u;
+		sNeed = 64u;
+		sGt = 0u;
+		sEq = 0u;
+	}
+	for (int shift = 24; shift >= 0; shift -= 8)
+	{
+		digitHist[tid] = 0u;
+		barrier();
+		for (uint i = tid; i < F; i += 256u)
+		{
+			uint b = floatBitsToUint(flats[i].at.x);
+			if ((b & sMask) == sPrefix)
+				atomicAdd(digitHist[(b >> uint(shift)) & 255u], 1u);
+		}
+		barrier();
+		if (tid == 0u)
+		{
+			uint acc = 0u;
+			for (int d = 255; d >= 0; d--)
+			{
+				if (acc + digitHist[d] >= sNeed)
+				{
+					sPrefix |= uint(d) << uint(shift);
+					sMask |= 255u << uint(shift);
+					sNeed -= acc;
+					break;
+				}
+				acc += digitHist[d];
+			}
+		}
+		barrier();
+	}
+	// sPrefix: the 64th largest area; 64 - sNeed areas are larger, sNeed of the equal ones are taken
+	const uint threshold = sPrefix;
+	const uint above = 64u - sNeed;
+	for (uint i = tid; i < F; i += 256u)
+	{
+		uint b = floatBitsToUint(flats[i].at.x);
+		if (b > threshold)
+			seeds[atomicAdd(sGt, 1u)] = i;
+		else if (b == threshold)
+		{
+			uint e = atomicAdd(sEq, 1u);
+			if (e < sNeed)
+				seeds[above + e] = i;
+		}
+	}
+	if (tid == 0u)
+		seedCount = 64u;
+
+#elif KERNEL == 5
+	// one workgroup per candidate plane: the flat triangles on it (vertices within 3 cm)
+	const uint s = gl_WorkGroupID.x;
+	const uint tid = gl_LocalInvocationID.x;
+	if (s >= seedCount)
+		return;
+	const Flat seed = flats[seeds[s]];
+	float area = 0.0;
+	vec3 sum = vec3(0.0);
+	for (uint f = tid; f < flatCount; f += 256u)
+	{
+		const Flat fl = flats[f];
+		if (dot(fl.nd.xyz, seed.nd.xyz) < 0.9995)
+			continue;
+		uint t = floatBitsToUint(fl.at.y);
+		bool on = true;
+		for (uint k = 0u; k < 3u && on; k++)
+			on = abs(dot(seed.nd.xyz, P(triIdx[t * 3u + k])) - seed.nd.w) < 0.3;
+		if (on)
+		{
+			area += fl.at.x;
+			sum += fl.nd.xyz * fl.at.x;
+		}
+	}
+	sArea[tid] = area;
+	sSum[tid] = sum;
+	barrier();
+	for (uint n = 128u; n > 0u; n >>= 1)
+	{
+		if (tid < n)
+		{
+			sArea[tid] += sArea[tid + n];
+			sSum[tid] += sSum[tid + n];
+		}
+		barrier();
+	}
+	if (tid == 0u)
+		seedRes[s] = vec4(sArea[0], sSum[0]);
+
+#elif KERNEL == 6
+	// the court: the candidate plane with the largest area (ties: the largest seed triangle)
+	if (gid != 0u)
+		return;
+	int best = -1;
+	float bestArea = 0.0;
+	for (uint s = 0u; s < seedCount; s++)
+	{
+		float area = seedRes[s].x;
+		if (area > bestArea || (best >= 0 && area == bestArea && flats[seeds[s]].at.x > flats[seeds[best]].at.x))
+		{
+			bestArea = area;
+			best = int(s);
+		}
+	}
+	if (bestArea > 200.0)	// ~2 m2
+	{
+		gUp = vec4(normalize(seedRes[best].yzw), 0.0);
+		groundPlaneH = flats[seeds[best]].nd.w;
+		planeBin = int(floor(groundPlaneH / 0.1));
+		groundPlane = 1u;
+	}
+
+#elif KERNEL == 7
+	if (groundPlane == 0u)
+		return;
+	const uint tid = gl_LocalInvocationID.x;
+	if (tid < uint(HIST_BINS))
+		sHist[tid] = 0u;
+	barrier();
+	float h, area;
+	if (gid < pc.maxTris && flatHeight(gid, gUp.xyz, h, area))
+	{
+		int bin = int(floor(h / 0.1)) - planeBin + HIST_CENTER;
+		if (bin >= 0 && bin < HIST_BINS)
+			sharedAddFloat(uint(bin), area);
+	}
+	barrier();
+	if (tid < uint(HIST_BINS) && sHist[tid] != 0u)
+		globalAddFloat(tid, uintBitsToFloat(sHist[tid]));
+
+#elif KERNEL == 8
+	// The top layer is the dominant one, the visible court the players stand on (plus the bins right
+	// above it with a good part of its area); the layers up to 1 unit under it are the court too;
+	// thin flat layers up to 1 unit above it (VT2's raised lines) don't cast shadows either
+	if (gid != 0u || groundPlane == 0u)
+		return;
+	int dominant = 0;
+	float dominantArea = 0.0;
+	for (int b = HIST_CENTER - 10; b <= HIST_CENTER + 10; b++)
+	{
+		float a = uintBitsToFloat(hist[b]);
+		if (a > dominantArea)
+		{
+			dominantArea = a;
+			dominant = b;
+		}
+	}
+	if (dominantArea > 200.0)	// ~2 m2
+	{
+		int top = dominant, low = dominant;
+		while (top + 1 < HIST_BINS && uintBitsToFloat(hist[top + 1]) > dominantArea * 0.25)
+			top++;
+		for (int b = 0; b < dominant; b++)
+			if (dominant - b <= 10 && uintBitsToFloat(hist[b]) > dominantArea * 0.002)
+				low = min(low, b);
+		int above = top;
+		for (int b = top + 1; b < HIST_BINS; b++)
+			if (b - dominant <= 10 && uintBitsToFloat(hist[b]) > dominantArea * 0.002)
+				above = max(above, b);
+		const int shift = planeBin - HIST_CENTER;
+		float groundTop = (float(top + shift) + 0.5) * 0.1;
+		groundLow = float(low + shift) * 0.1;
+		gGround = vec4(groundTop, groundTop - groundLow + 0.1, 1.0, float(above + shift + 1) * 0.1);
+	}
+
+#elif KERNEL == 9
+	if (gid >= pc.maxTris || gGround.z == 0.0)
+		return;
+	float h, area;
+	const float groundTop = gGround.x;
+	if (flatHeight(gid, gUp.xyz, h, area)
+			&& ((h < groundTop - 0.1 && h > groundLow - 0.05) || (h > groundTop + 0.05 && h < gGround.w + 0.05)))
+	{
+		triIdx[gid * 3u] = pc.vertCount;
+		triIdx[gid * 3u + 1u] = pc.vertCount;
+		triIdx[gid * 3u + 2u] = pc.vertCount;
+	}
+
+#elif KERNEL == 10
+	if (gid >= pc.maxTris * 3u || !triActive(gid / 3u))
+		return;
+	nextCorner[gid] = atomicExchange(heads[hashKey(cornerKey(gid))], gid);
+
+#elif KERNEL == 11
+	// The faces sharing the corner's position within 60 deg of its own face (sharp edges, e.g. a
+	// box's, stay sharp), weighted by area
+	if (gid >= pc.maxTris * 3u)
+		return;
+	vec3 n = vec3(0.0);
+	if (triActive(gid / 3u))
+	{
+		const uvec2 key = cornerKey(gid);
+		const uint head = heads[hashKey(key)];
+		uint groupSize = 0u;
+		for (uint e = head; e != 0xffffffffu; e = nextCorner[e])
+			if (cornerKey(e) == key)
+				groupSize++;
+		const vec3 own = faceNormal(gid / 3u);
+		const float ownLen = length(own);
+		vec3 sum = own;
+		if (ownLen > 1e-8 && groupSize < 64u)
+			for (uint e = head; e != 0xffffffffu; e = nextCorner[e])
+			{
+				if (e == gid || cornerKey(e) != key)
+					continue;
+				const vec3 other = faceNormal(e / 3u);
+				const float otherLen = length(other);
+				if (otherLen < 1e-8)
+					continue;
+				// (either winding: strips of different models may face either way)
+				const float cosA = dot(own, other) / (ownLen * otherLen);
+				if (abs(cosA) > 0.5)
+					sum += cosA > 0.0 ? other : -other;
+			}
+		const float len = length(sum);
+		if (len > 1e-8)
+			n = sum / len;
+	}
+	cornerN[gid * 3u] = n.x;
+	cornerN[gid * 3u + 1u] = n.y;
+	cornerN[gid * 3u + 2u] = n.z;
+
+#elif KERNEL == 12
+	// strip starts: the range's first index, the index after a primitive restart
+	const uint tid = gl_LocalInvocationID.x;
+	int u = -1;
+	if (gid < pc.totalIdx)
+	{
+		uint r = findRange(gid);
+		if (gid == ranges[r].idxPrefix)
+			u = int(gid);
+		else if (idxAt(ranges[r].first + gid - ranges[r].idxPrefix) >= pc.vertCount)
+			u = int(gid) + 1;
+	}
+	scanTmp[tid] = u;
+	barrier();
+	for (uint d = 1u; d < 256u; d <<= 1)
+	{
+		int v = tid >= d ? scanTmp[tid - d] : -1;
+		barrier();
+		scanTmp[tid] = max(scanTmp[tid], v);
+		barrier();
+	}
+	if (gid < pc.totalIdx)
+		stripScan[gid] = scanTmp[tid];
+	if (tid == 255u)
+		blockScan[gl_WorkGroupID.x] = scanTmp[255];
+
+#elif KERNEL == 13
+	// one workgroup: blockScan[b] = max of the blocks before b (each thread a chunk of blocks)
+	const uint tid = gl_LocalInvocationID.x;
+	const uint blocks = (pc.totalIdx + 255u) / 256u;
+	const uint chunk = (blocks + 255u) / 256u;
+	const uint b0 = min(tid * chunk, blocks), b1 = min(b0 + chunk, blocks);
+	int m = -1;
+	for (uint b = b0; b < b1; b++)
+		m = max(m, blockScan[b]);
+	scanTmp[tid] = m;
+	barrier();
+	for (uint d = 1u; d < 256u; d <<= 1)
+	{
+		int v = tid >= d ? scanTmp[tid - d] : -1;
+		barrier();
+		scanTmp[tid] = max(scanTmp[tid], v);
+		barrier();
+	}
+	int running = tid > 0u ? scanTmp[tid - 1u] : -1;
+	for (uint b = b0; b < b1; b++)
+	{
+		int v = blockScan[b];
+		blockScan[b] = running;
+		running = max(running, v);
+	}
+#endif
+}
+)";
+static constexpr u32 PrepKernelCount = 14;
+static constexpr u32 PrepBindingCount = 12;
+
+struct RTPrepPushConstants
+{
+	u32 vertCount;
+	u32 idxBase;
+	u32 rangeCount;
+	u32 totalIdx;
+	u32 maxTris;
+	u32 hashMask;
+	u32 vertexWords;
+	u32 pad;
+	float cam[4];
+	float up[4];
+};
+// Misc buffer (see the shader): size, and where the court's results (gUp, gGround) are
+static constexpr u32 PrepMiscSize = 1536;
+
 struct RTPushConstants
 {
 	float pixToPvrX[4];
@@ -525,7 +1124,6 @@ struct RTPushConstants
 	float up[4];
 	float misc[4];
 	float fx[4];
-	float ground[4];
 };
 
 static constexpr u32 DescSetCount = 16;
@@ -669,6 +1267,12 @@ void VulkanRTShadows::term()
 	pipelineLayout.reset();
 	descSetLayout.reset();
 	renderPass.reset();
+	prepDescSets.clear();
+	prepDescPool.reset();
+	prepPipelines.clear();
+	prepPipelineLayout.reset();
+	prepDescSetLayout.reset();
+	prepFailed = false;
 	initDone = false;
 	failed = false;
 }
@@ -709,7 +1313,7 @@ bool VulkanRTShadows::init()
 				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead);
 		shadowRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), lowAttachments, lowSubpass, shadowDependency));
 
-		std::array<vk::DescriptorSetLayoutBinding, 10> bindings = {
+		std::array<vk::DescriptorSetLayoutBinding, 11> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
@@ -720,6 +1324,7 @@ bool VulkanRTShadows::init()
 			vk::DescriptorSetLayoutBinding(7, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(8, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(9, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(10, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
@@ -793,7 +1398,7 @@ bool VulkanRTShadows::init()
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
 			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 5),
-			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 4),
+			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 5),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount),
 		};
 		descPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount, poolSizes));
@@ -832,6 +1437,7 @@ namespace {
 struct RTFrameResources : public Deletable
 {
 	std::unique_ptr<BufferData> vertices, indices, instances, netUVs, cornerNormals;
+	std::unique_ptr<BufferData> netIndices, ranges, bounds, flats, misc, heads, next, stripScan, blockScan;
 	std::unique_ptr<BufferData> blasBuffer, tlasBuffer, scratch;
 	vk::UniqueAccelerationStructureKHR blas, tlas;
 	vk::UniqueFramebuffer framebuffer;
@@ -854,308 +1460,114 @@ vk::DeviceSize scratchAlignment()
 }
 }
 
-void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, vk::ImageView colorView, vk::ImageView depthView,
-		const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager)
+bool VulkanRTShadows::initPrep()
 {
-	if (extent.width == 0 || extent.height == 0 || !init())
+	if (!prepPipelines.empty())
+		return true;
+	if (prepFailed)
+		return false;
+	vk::Device device = getDevice();
+	try {
+		std::array<vk::DescriptorSetLayoutBinding, PrepBindingCount> bindings;
+		for (u32 i = 0; i < bindings.size(); i++)
+			bindings[i] = vk::DescriptorSetLayoutBinding(i, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eCompute);
+		prepDescSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
+		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eCompute, 0, sizeof(RTPrepPushConstants));
+		prepPipelineLayout = device.createPipelineLayoutUnique(vk::PipelineLayoutCreateInfo(vk::PipelineLayoutCreateFlags(), *prepDescSetLayout, pushConstantRange));
+		const std::string source = RTPrepShader;
+		const size_t afterVersion = source.find('\n') + 1;
+		for (u32 k = 0; k < PrepKernelCount; k++)
+		{
+			vk::UniqueShaderModule cs = ShaderCompiler::Compile(vk::ShaderStageFlagBits::eCompute,
+					source.substr(0, afterVersion) + "#define KERNEL " + std::to_string(k) + "\n" + source.substr(afterVersion));
+			if (!cs)
+			{
+				WARN_LOG(RENDERER, "RT prep shader %u compilation failed", k);
+				prepPipelines.clear();
+				prepFailed = true;
+				return false;
+			}
+			vk::ComputePipelineCreateInfo createInfo(vk::PipelineCreateFlags(),
+					vk::PipelineShaderStageCreateInfo(vk::PipelineShaderStageCreateFlags(), vk::ShaderStageFlagBits::eCompute, *cs, "main"),
+					*prepPipelineLayout);
+			prepPipelines.push_back(device.createComputePipelineUnique(VulkanContext::Instance()->GetPipelineCache(), createInfo).value);
+		}
+		vk::DescriptorPoolSize poolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * PrepBindingCount);
+		prepDescPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount, poolSize));
+		std::vector<vk::DescriptorSetLayout> layouts(DescSetCount, *prepDescSetLayout);
+		prepDescSets = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*prepDescPool, layouts));
+	} catch (const vk::SystemError& e) {
+		WARN_LOG(RENDERER, "RT prep initialization failed: %s", e.what());
+		prepPipelines.clear();
+		prepFailed = true;
+		return false;
+	}
+	return true;
+}
+
+void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, vk::ImageView colorView, vk::ImageView depthView,
+		const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager,
+		vk::Buffer mainBuffer, vk::DeviceSize indexOffset)
+{
+	if (extent.width == 0 || extent.height == 0 || !mainBuffer || ctx.verts.empty() || !init() || !initPrep())
 		return;
 	const RtCamera cam = aot_rt_camera(&ctx);
 	if (!cam.valid)
 		return;
-	// View-space vertices: w = 1/z, x = (sx - cx) w / fx, y = (sy - cy) w / fy.
-	// Far background and 2D overlays (w out of range) are left out.
-	constexpr float minW = 2.f, maxW = 5000.f;
-	positions.resize(ctx.verts.size() * 3);
-	std::vector<u8> validVertex(ctx.verts.size());
-	for (size_t i = 0; i < ctx.verts.size(); i++)
-	{
-		const Vertex& v = ctx.verts[i];
-		const float w = v.z > 0.f ? 1.f / v.z : 0.f;
-		validVertex[i] = w >= minW && w <= maxW;
-		positions[i * 3 + 0] = (v.x - cam.cx) * w / cam.fx;
-		positions[i * 3 + 1] = (v.y - cam.cy) * w / cam.fy;
-		positions[i * 3 + 2] = w;
-	}
-	// Strips, separated by primitive restart indices, to triangles
+	static_assert(sizeof(Vertex) % sizeof(u32) == 0, "RTPrepShader reads ctx.verts as words");
 	const u32 vertCount = (u32)ctx.verts.size();
-	auto addTriangles = [&](const PolyParam& pp) {
-		if ((size_t)pp.first + pp.count > ctx.idx.size())
-			return;
-		u32 stripPos = 0;
-		u32 prev[2] {};
-		for (u32 j = 0; j < pp.count; j++)
-		{
-			const u32 v = ctx.idx[pp.first + j];
-			if (v >= vertCount)
-			{
-				stripPos = 0;	// restart
-				continue;
-			}
-			if (stripPos >= 2)
-			{
-				u32 a = prev[0], b = prev[1];
-				if (stripPos & 1)
-					std::swap(a, b);
-				if (a != b && b != v && a != v && validVertex[a] && validVertex[b] && validVertex[v])
-				{
-					indices.push_back(a);
-					indices.push_back(b);
-					indices.push_back(v);
-				}
-			}
-			prev[0] = prev[1];
-			prev[1] = v;
-			stripPos++;
-		}
-	};
 	// Casters: opaque strips (punch-through is mostly crowd and fences: blocky shadows), then the
-	// net (translucent mesh), a second geometry that lets part of the light through
-	// The 3D tutorial props (joystick, buttons, the arrow of "how to play") are untextured opaque
-	// models drawn into the scene: they mustn't cast shadows. (The ball, also untextured, is ~1 unit.)
-	auto isOverlayProp = [&](const PolyParam& pp) {
-		if (pp.pcw.Texture || (size_t)pp.first + pp.count > ctx.idx.size())
-			return false;
-		float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
-		for (u32 j = 0; j < pp.count; j++)
-		{
-			const u32 v = ctx.idx[pp.first + j];
-			if (v >= vertCount || !validVertex[v])
-				continue;
-			for (int k = 0; k < 3; k++)
-			{
-				lo[k] = std::min(lo[k], positions[v * 3 + k]);
-				hi[k] = std::max(hi[k], positions[v * 3 + k]);
-			}
-		}
-		const float size = std::max({ hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2] });
-		return size > 2.f && size < 50.f;
-	};
-	indices.clear();
+	// net (translucent mesh), a second geometry that lets part of the light through.
+	// The opaque triangles are built on the GPU (RTPrepShader): here only a table of the polygons'
+	// index ranges. Triangle j of a range goes to slot triPrefix + j - 2 (an inactive triangle where
+	// the strip has none), so the triangle count's upper bound is known without reading anything back.
+	casterRanges.clear();
+	u32 totalIdx = 0, maxTris = 0;
 	for (const PolyParam& pp : ctx.global_param_op)
-		if (!isOverlayProp(pp) && !aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
-			addTriangles(pp);
-	// The court's layers: flat horizontal triangles below the camera, area per 0.1 unit of height.
-	// The dominant height is the court's surface, the layers up to 1 unit under it are the court too
-	// (lines lie ~2 cm under its surface); the lower layers are left out of the casters and their
-	// pixels are moved onto the top layer by the shaders (snapGround).
-	float groundTop = 0.f, groundLow = 0.f;
-	bool groundValid = false;
-	glm::vec3 upDir(cam.up[0], cam.up[1], cam.up[2]);
-	auto vertexAt = [&](u32 v) { return glm::vec3(positions[v * 3], positions[v * 3 + 1], positions[v * 3 + 2]); };
-	// The estimated up direction is ~1 deg off: over a 20 m court that's more than the layers'
-	// spacing. The court isn't even parallel to the other flat surfaces (VT1: the stands' steps are
-	// ~0.5 deg off it), so an average of them won't do: the court is the plane with the largest area
-	// of nearly horizontal triangles below the camera, and its normal is the up direction. (Averaged,
-	// the court's triangles weren't flat enough for the layers below and a step of the stands, out of
-	// view, could pass for the ground, with a different one from frame to frame: the pixels of upright
-	// surfaces at its height, e.g. a band across the umpire chair's box, were taken for the ground.)
-	float groundPlaneH = 0.f;
-	bool groundPlane = false;
-	if (cam.upValid && cam.upAgreeing >= 8)
 	{
-		struct Flat { glm::vec3 n; float d, area; size_t i; };
-		std::vector<Flat> flats;
-		for (size_t i = 0; i + 2 < indices.size(); i += 3)
-		{
-			const glm::vec3 p0 = vertexAt(indices[i]), p1 = vertexAt(indices[i + 1]), p2 = vertexAt(indices[i + 2]);
-			glm::vec3 nrm = glm::cross(p1 - p0, p2 - p0);
-			const float len = glm::length(nrm);
-			if (len < 1e-4f || glm::dot(p0, upDir) > -3.f)
-				continue;
-			if (glm::dot(nrm, upDir) < 0.f)
-				nrm = -nrm;
-			nrm /= len;
-			if (glm::dot(nrm, upDir) > 0.99f)
-				flats.push_back({ nrm, glm::dot(nrm, (p0 + p1 + p2) / 3.f), len / 2.f, i });
-		}
-		// candidate planes: the largest triangles'; a triangle is on a plane when its vertices are
-		// within 3 cm of it
-		std::vector<size_t> seeds(flats.size());
-		for (size_t k = 0; k < seeds.size(); k++)
-			seeds[k] = k;
-		const size_t seedCount = std::min<size_t>(seeds.size(), 64);
-		std::partial_sort(seeds.begin(), seeds.begin() + seedCount, seeds.end(),
-				[&](size_t a, size_t b) { return flats[a].area > flats[b].area; });
-		float bestArea = 0.f;
-		glm::vec3 bestSum(0.f);
-		for (size_t s = 0; s < seedCount; s++)
-		{
-			const Flat& seed = flats[seeds[s]];
-			float area = 0.f;
-			glm::vec3 sum(0.f);
-			for (const Flat& f : flats)
-			{
-				if (glm::dot(f.n, seed.n) < 0.9995f)
-					continue;
-				bool on = true;
-				for (int k = 0; k < 3 && on; k++)
-					on = std::abs(glm::dot(seed.n, vertexAt(indices[f.i + k])) - seed.d) < 0.3f;
-				if (on)
-				{
-					area += f.area;
-					sum += f.n * f.area;
-				}
-			}
-			if (area > bestArea)
-			{
-				bestArea = area;
-				bestSum = sum;
-				groundPlaneH = seed.d;
-			}
-		}
-		if (bestArea > 200.f)	// ~2 m2
-		{
-			upDir = glm::normalize(bestSum);
-			groundPlane = true;
-		}
+		if (pp.count < 3 || (size_t)pp.first + pp.count > ctx.idx.size() || aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
+			continue;
+		casterRanges.push_back({ pp.first, pp.count, totalIdx, maxTris, pp.pcw.Texture ? 0u : 1u, {} });
+		totalIdx += pp.count;
+		maxTris += pp.count - 2;
 	}
-	auto flatHeight = [&](u32 a, u32 b, u32 c, float& h, float& area) {
-		const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
-		const glm::vec3 nrm = glm::cross(p1 - p0, p2 - p0);
-		const float len = glm::length(nrm);
-		if (len < 1e-4f || std::abs(glm::dot(nrm / len, upDir)) < 0.995f)
-			return false;
-		const float h0 = glm::dot(p0, upDir), h1 = glm::dot(p1, upDir), h2 = glm::dot(p2, upDir);
-		if (std::max({ h0, h1, h2 }) - std::min({ h0, h1, h2 }) > 0.05f || h0 > -3.f)
-			return false;
-		h = (h0 + h1 + h2) / 3.f;
-		area = len / 2.f;
-		return true;
+	constexpr u32 MaxThreads = 65535u * 256u;
+	if (maxTris == 0 || totalIdx >= MaxThreads || maxTris * 3ull >= MaxThreads || vertCount >= MaxThreads)
+		return;
+	const bool findGround = cam.upValid && cam.upAgreeing >= 8;
+
+	// The net (a few hundred triangles) on the CPU. View-space vertices: w = 1/z,
+	// x = (sx - cx) w / fx, y = (sy - cy) w / fy; far background and 2D overlays (w out of range) are
+	// left out (the GPU does the same for the opaque ones).
+	constexpr float minW = 2.f, maxW = 5000.f;
+	auto viewPos = [&](u32 v) {
+		const Vertex& vx = ctx.verts[v];
+		const float w = vx.z > 0.f ? 1.f / vx.z : 0.f;
+		return glm::vec4((vx.x - cam.cx) * w / cam.fx, (vx.y - cam.cy) * w / cam.fy, w, w >= minW && w <= maxW ? 1.f : 0.f);
 	};
-	if (groundPlane)
-	{
-		std::map<int, float> layers;
-		for (size_t i = 0; i + 2 < indices.size(); i += 3)
+	netIndices.clear();
+	auto addNet = [&](u32 a, u32 b, u32 c) {
+		if (viewPos(a).w != 0.f && viewPos(b).w != 0.f && viewPos(c).w != 0.f)
 		{
-			float h, area;
-			if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area))
-				layers[(int)std::floor(h / 0.1f)] += area;
+			netIndices.push_back(a);
+			netIndices.push_back(b);
+			netIndices.push_back(c);
 		}
-		// the court's top layer: the largest around the court's plane
-		const int planeBin = (int)std::floor(groundPlaneH / 0.1f);
-		int dominant = 0;
-		float dominantArea = 0.f;
-		for (const auto& [bin, area] : layers)
-			if (std::abs(bin - planeBin) <= 10 && area > dominantArea)
-			{
-				dominantArea = area;
-				dominant = bin;
-			}
-		if (dominantArea > 200.f)	// ~2 m2
-		{
-			// The top layer is the dominant one, the visible court the players stand on (plus the
-			// bins right above it with a good part of its area: the same surface, binned apart by a
-			// slight tilt). Smaller flat surfaces up to 1 unit above it are something else (in VT1 a
-			// layer 10 cm above the grass): taking them as the top moved every ground point up
-			// along its view ray, and the shadows away from the feet.
-			int top = dominant, low = dominant;
-			while (layers.count(top + 1) && layers[top + 1] > dominantArea * 0.25f)
-				top++;
-			for (const auto& [bin, area] : layers)
-				if (bin < dominant && dominant - bin <= 10 && area > dominantArea * 0.002f)
-					low = std::min(low, bin);
-			// Thin flat layers up to 1 unit above it (VT2's court lines lie 5-7 cm above its grass)
-			// don't cast shadows either: their edges would shade the grass along the lines
-			int above = top;
-			for (const auto& [bin, area] : layers)
-				if (bin > top && bin - dominant <= 10 && area > dominantArea * 0.002f)
-					above = std::max(above, bin);
-			groundTop = (top + 0.5f) * 0.1f;
-			groundLow = low * 0.1f;
-			const float aboveTop = (above + 1) * 0.1f;
-			groundValid = true;
-			// drop the other layers' triangles
-			size_t out = 0;
-			for (size_t i = 0; i + 2 < indices.size(); i += 3)
-			{
-				float h, area;
-				if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area)
-						&& ((h < groundTop - 0.1f && h > groundLow - 0.05f) || (h > groundTop + 0.05f && h < aboveTop + 0.05f)))
-					continue;
-				indices[out++] = indices[i];
-				indices[out++] = indices[i + 1];
-				indices[out++] = indices[i + 2];
-			}
-			indices.resize(out);
-			if (indices.empty())
-				return;
-		}
-	}
-	const u32 opaqueTris = (u32)(indices.size() / 3);
-	// Smooth normals per triangle corner: the faces sharing the corner's position (to 0.005 units)
-	// within 60 deg of its own face (sharp edges, e.g. a box's, stay sharp), weighted by area
-	{
-		std::vector<glm::vec3> faceN(opaqueTris);
-		for (u32 t = 0; t < opaqueTris; t++)
-		{
-			const glm::vec3 p0 = vertexAt(indices[t * 3]), p1 = vertexAt(indices[t * 3 + 1]), p2 = vertexAt(indices[t * 3 + 2]);
-			faceN[t] = glm::cross(p1 - p0, p2 - p0);	// (length: twice the area)
-		}
-		auto key = [&](u32 v) {
-			auto q = [&](int k) { return (u64)(u32)(s32)std::lround(positions[v * 3 + k] * 200.f) & 0x1fffff; };
-			return q(0) | (q(1) << 21) | (q(2) << 42);
-		};
-		cornerKeys.resize((size_t)opaqueTris * 3);
-		for (u32 c = 0; c < opaqueTris * 3; c++)
-			cornerKeys[c] = { key(indices[c]), c };
-		std::sort(cornerKeys.begin(), cornerKeys.end());
-		cornerNormals.assign((size_t)opaqueTris * 9, 0.f);
-		for (size_t g = 0; g < cornerKeys.size(); )
-		{
-			size_t e = g + 1;
-			while (e < cornerKeys.size() && cornerKeys[e].first == cornerKeys[g].first)
-				e++;
-			for (size_t a = g; a < e; a++)
-			{
-				const u32 c = cornerKeys[a].second;
-				const glm::vec3 own = faceN[c / 3];
-				const float ownLen = glm::length(own);
-				glm::vec3 sum = own;
-				if (ownLen > 1e-8f && e - g < 64)
-					for (size_t b = g; b < e; b++)
-					{
-						if (b == a)
-							continue;
-						const glm::vec3 other = faceN[cornerKeys[b].second / 3];
-						const float otherLen = glm::length(other);
-						if (otherLen < 1e-8f)
-							continue;
-						// (either winding: strips of different models may face either way)
-						const float cosA = glm::dot(own, other) / (ownLen * otherLen);
-						if (std::abs(cosA) > 0.5f)
-							sum += cosA > 0.f ? other : -other;
-					}
-				const float len = glm::length(sum);
-				if (len > 1e-8f)
-					for (int k = 0; k < 3; k++)
-						cornerNormals[(size_t)c * 3 + k] = sum[k] / len;
-			}
-			g = e;
-		}
-	}
+	};
 	translucentRanges(ctx, -1, trRanges);
 	for (const TranslucentRange& r : trRanges)
 	{
 		const PolyParam& pp = ctx.global_param_tr[r.poly];
 		if (aot_rt_is_net(pp.tsp.full, pp.tcw.full))
-			forEachTriangle(ctx, r, [&](u32 a, u32 b, u32 c) {
-				if (validVertex[a] && validVertex[b] && validVertex[c])
-				{
-					indices.push_back(a);
-					indices.push_back(b);
-					indices.push_back(c);
-				}
-			});
+			forEachTriangle(ctx, r, addNet);
 	}
-	const u32 netMeshTris = (u32)(indices.size() / 3) - opaqueTris;
+	const u32 netMeshTris = (u32)(netIndices.size() / 3);
 	// the tape, ~5 cm wide: its shadow is too thin for the reduced resolution, so it goes with the
 	// net (full resolution), as a solid part
 	for (const PolyParam& pp : ctx.global_param_op)
 		if (aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
-			addTriangles(pp);
-	const u32 netTris = (u32)(indices.size() / 3) - opaqueTris;
-	if (opaqueTris == 0)
-		return;
+			forEachTriangle(ctx, { 0, pp.first, pp.count, true }, addNet);
+	const u32 netTris = (u32)(netIndices.size() / 3);
 	// the net's texture coordinates per triangle corner, and its texture
 	Texture *netTexture = nullptr;
 	for (const PolyParam& pp : ctx.global_param_tr)
@@ -1165,12 +1577,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			break;
 		}
 	netUVs.clear();
-	for (size_t i = (size_t)opaqueTris * 3; i < indices.size(); i++)
+	for (size_t i = 0; i < netIndices.size(); i++)
 	{
 		// (the tape: solid, marked by an out of range coordinate)
-		const bool tape = i >= ((size_t)opaqueTris + netMeshTris) * 3;
-		netUVs.push_back(tape ? 1e9f : ctx.verts[indices[i]].u);
-		netUVs.push_back(tape ? 1e9f : ctx.verts[indices[i]].v);
+		const bool tape = i >= (size_t)netMeshTris * 3;
+		netUVs.push_back(tape ? 1e9f : ctx.verts[netIndices[i]].u);
+		netUVs.push_back(tape ? 1e9f : ctx.verts[netIndices[i]].v);
 	}
 	// the net texture's density: texels per unit
 	float netTexelsPerUnit = 0.f;
@@ -1179,9 +1591,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		double uvArea = 0, worldArea = 0;
 		for (size_t t = 0; t + 2 < (size_t)netMeshTris * 3; t += 3)
 		{
-			const glm::vec3 p0 = vertexAt(indices[opaqueTris * 3 + t]);
-			const glm::vec3 p1 = vertexAt(indices[opaqueTris * 3 + t + 1]);
-			const glm::vec3 p2 = vertexAt(indices[opaqueTris * 3 + t + 2]);
+			const glm::vec3 p0 = viewPos(netIndices[t]);
+			const glm::vec3 p1 = viewPos(netIndices[t + 1]);
+			const glm::vec3 p2 = viewPos(netIndices[t + 2]);
 			worldArea += glm::length(glm::cross(p1 - p0, p2 - p0));
 			const float *uv = &netUVs[t * 2];
 			uvArea += std::abs((uv[2] - uv[0]) * (uv[5] - uv[1]) - (uv[4] - uv[0]) * (uv[3] - uv[1]))
@@ -1192,37 +1604,120 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	}
 	if (netUVs.empty())
 		netUVs.resize(2);
+	if (netIndices.empty())
+		netIndices.resize(3);
 
 	vk::Device device = getDevice();
 	auto res = std::make_unique<RTFrameResources>();
+	const u32 corners = maxTris * 3;
+	u32 hashSize = 1024;
+	while (hashSize < corners * 2)
+		hashSize *= 2;
 	try {
 		const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
 				| vk::BufferUsageFlagBits::eShaderDeviceAddress;
-		res->vertices = std::make_unique<BufferData>(positions.size() * sizeof(float), inputUsage | vk::BufferUsageFlagBits::eStorageBuffer);
-		res->vertices->upload((u32)(positions.size() * sizeof(float)), positions.data());
-		res->indices = std::make_unique<BufferData>(indices.size() * sizeof(u32), inputUsage | vk::BufferUsageFlagBits::eStorageBuffer);
-		res->indices->upload((u32)(indices.size() * sizeof(u32)), indices.data());
+		const vk::BufferUsageFlags gpuUsage = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+		const vk::MemoryPropertyFlags deviceLocal = vk::MemoryPropertyFlagBits::eDeviceLocal;
+		res->vertices = std::make_unique<BufferData>((vertCount + 1) * 3 * sizeof(float), inputUsage | gpuUsage, deviceLocal);
+		res->indices = std::make_unique<BufferData>(corners * sizeof(u32), inputUsage | gpuUsage, deviceLocal);
+		res->cornerNormals = std::make_unique<BufferData>(corners * 3 * sizeof(float), gpuUsage, deviceLocal);
+		res->ranges = std::make_unique<BufferData>(casterRanges.size() * sizeof(CasterRange), vk::BufferUsageFlagBits::eStorageBuffer);
+		res->ranges->upload((u32)(casterRanges.size() * sizeof(CasterRange)), casterRanges.data());
+		res->bounds = std::make_unique<BufferData>(casterRanges.size() * 6 * sizeof(s32), gpuUsage, deviceLocal);
+		res->flats = std::make_unique<BufferData>((findGround ? maxTris : 1) * 8 * sizeof(float), gpuUsage, deviceLocal);
+		res->misc = std::make_unique<BufferData>(PrepMiscSize, gpuUsage, deviceLocal);
+		res->heads = std::make_unique<BufferData>(hashSize * sizeof(u32), gpuUsage, deviceLocal);
+		res->next = std::make_unique<BufferData>(corners * sizeof(u32), gpuUsage, deviceLocal);
+		const u32 idxBlocks = (totalIdx + 255) / 256;
+		res->stripScan = std::make_unique<BufferData>(idxBlocks * 256 * sizeof(s32), gpuUsage, deviceLocal);
+		res->blockScan = std::make_unique<BufferData>(idxBlocks * sizeof(s32), gpuUsage, deviceLocal);
+		res->netIndices = std::make_unique<BufferData>(netIndices.size() * sizeof(u32), inputUsage | vk::BufferUsageFlagBits::eStorageBuffer);
+		res->netIndices->upload((u32)(netIndices.size() * sizeof(u32)), netIndices.data());
 		res->netUVs = std::make_unique<BufferData>(netUVs.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
 		res->netUVs->upload((u32)(netUVs.size() * sizeof(float)), netUVs.data());
-		res->cornerNormals = std::make_unique<BufferData>(cornerNormals.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
-		res->cornerNormals->upload((u32)(cornerNormals.size() * sizeof(float)), cornerNormals.data());
+
+		// The compute passes
+		vk::DescriptorSet prepSet = prepDescSets[descIndex];
+		const std::array<vk::Buffer, PrepBindingCount> prepBuffers = {
+			mainBuffer, *res->ranges->buffer, *res->vertices->buffer, *res->indices->buffer, *res->bounds->buffer,
+			*res->flats->buffer, *res->misc->buffer, *res->heads->buffer, *res->next->buffer, *res->cornerNormals->buffer,
+			*res->stripScan->buffer, *res->blockScan->buffer,
+		};
+		std::array<vk::DescriptorBufferInfo, PrepBindingCount> prepInfos;
+		std::array<vk::WriteDescriptorSet, PrepBindingCount> prepWrites;
+		for (u32 i = 0; i < prepBuffers.size(); i++)
+		{
+			prepInfos[i] = vk::DescriptorBufferInfo(prepBuffers[i], 0, VK_WHOLE_SIZE);
+			prepWrites[i] = vk::WriteDescriptorSet(prepSet, i, 0, vk::DescriptorType::eStorageBuffer, nullptr, prepInfos[i]);
+		}
+		device.updateDescriptorSets(prepWrites, nullptr);
+
+		cmdBuffer.fillBuffer(*res->bounds->buffer, 0, VK_WHOLE_SIZE, 0x80000000u);
+		cmdBuffer.fillBuffer(*res->misc->buffer, 0, VK_WHOLE_SIZE, 0);
+		cmdBuffer.fillBuffer(*res->heads->buffer, 0, VK_WHOLE_SIZE, 0xffffffffu);
+		cmdBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eComputeShader, vk::DependencyFlags(),
+				vk::MemoryBarrier(vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite), nullptr, nullptr);
+		RTPrepPushConstants prepPc {};
+		prepPc.vertCount = vertCount;
+		prepPc.idxBase = (u32)(indexOffset / sizeof(u32));
+		prepPc.rangeCount = (u32)casterRanges.size();
+		prepPc.totalIdx = totalIdx;
+		prepPc.maxTris = maxTris;
+		prepPc.hashMask = hashSize - 1;
+		prepPc.vertexWords = sizeof(Vertex) / sizeof(u32);
+		prepPc.cam[0] = cam.cx; prepPc.cam[1] = cam.cy; prepPc.cam[2] = cam.fx; prepPc.cam[3] = cam.fy;
+		prepPc.up[0] = cam.up[0]; prepPc.up[1] = cam.up[1]; prepPc.up[2] = cam.up[2];
+		cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eCompute, *prepPipelineLayout, 0, prepSet, nullptr);
+		cmdBuffer.pushConstants(*prepPipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(prepPc), &prepPc);
+		bool firstDispatch = true;
+		auto dispatch = [&](u32 kernel, u32 groups) {
+			if (!firstDispatch)
+				cmdBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, vk::PipelineStageFlagBits::eComputeShader, vk::DependencyFlags(),
+						vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite), nullptr, nullptr);
+			firstDispatch = false;
+			cmdBuffer.bindPipeline(vk::PipelineBindPoint::eCompute, *prepPipelines[kernel]);
+			cmdBuffer.dispatch(groups, 1, 1);
+		};
+		auto groupsFor = [](u32 threads) { return (threads + 255) / 256; };
+		dispatch(0, groupsFor(vertCount + 1));	// unproject
+		dispatch(1, groupsFor(totalIdx));		// untextured ranges' bounds
+		dispatch(12, groupsFor(totalIdx));		// strip starts per block
+		dispatch(13, 1);						// over the blocks
+		dispatch(2, groupsFor(totalIdx));		// strips to triangles
+		if (findGround)
+		{
+			dispatch(3, groupsFor(maxTris));	// flat triangles
+			dispatch(4, 1);						// the 64 largest
+			dispatch(5, 64);					// area on each one's plane
+			dispatch(6, 1);						// the court's plane
+			dispatch(7, groupsFor(maxTris));	// layer heights
+			dispatch(8, 1);						// the top layer
+			dispatch(9, groupsFor(maxTris));	// drop the other layers
+		}
+		dispatch(10, groupsFor(corners));		// corners by position
+		dispatch(11, groupsFor(corners));		// smooth normals
+		cmdBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+				vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR | vk::PipelineStageFlagBits::eFragmentShader, vk::DependencyFlags(),
+				vk::MemoryBarrier(vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eShaderRead), nullptr, nullptr);
 
 		// Bottom level: the frame's triangles. Geometry 1 (the net) isn't opaque: ray queries see
 		// its hits as candidates.
 		vk::AccelerationStructureGeometryTrianglesDataKHR triangles(vk::Format::eR32G32B32Sfloat,
-				bufferAddress(*res->vertices), sizeof(float) * 3, (u32)(ctx.verts.size() - 1),
+				bufferAddress(*res->vertices), sizeof(float) * 3, vertCount,
 				vk::IndexType::eUint32, bufferAddress(*res->indices));
+		vk::AccelerationStructureGeometryTrianglesDataKHR netTriangles = triangles;
+		netTriangles.indexData = bufferAddress(*res->netIndices);
 		std::array<vk::AccelerationStructureGeometryKHR, 2> blasGeometries = {
 			vk::AccelerationStructureGeometryKHR(vk::GeometryTypeKHR::eTriangles, triangles, vk::GeometryFlagBitsKHR::eOpaque),
-			vk::AccelerationStructureGeometryKHR(vk::GeometryTypeKHR::eTriangles, triangles, vk::GeometryFlagBitsKHR::eNoDuplicateAnyHitInvocation),
+			vk::AccelerationStructureGeometryKHR(vk::GeometryTypeKHR::eTriangles, netTriangles, vk::GeometryFlagBitsKHR::eNoDuplicateAnyHitInvocation),
 		};
 		const u32 geometryCount = netTris > 0 ? 2 : 1;
 		vk::AccelerationStructureBuildGeometryInfoKHR blasInfo(vk::AccelerationStructureTypeKHR::eBottomLevel,
 				vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild, vk::BuildAccelerationStructureModeKHR::eBuild,
 				nullptr, nullptr, geometryCount, blasGeometries.data());
-		const std::array<u32, 2> maxTris = { opaqueTris, netTris };
+		const std::array<u32, 2> maxTriCounts = { maxTris, netTris };
 		vk::AccelerationStructureBuildSizesInfoKHR blasSizes = device.getAccelerationStructureBuildSizesKHR(
-				vk::AccelerationStructureBuildTypeKHR::eDevice, blasInfo, vk::ArrayProxy<const u32>(geometryCount, maxTris.data()));
+				vk::AccelerationStructureBuildTypeKHR::eDevice, blasInfo, vk::ArrayProxy<const u32>(geometryCount, maxTriCounts.data()));
 
 		// Top level: a single instance
 		vk::AccelerationStructureInstanceKHR instance;
@@ -1260,8 +1755,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		blasInfo.dstAccelerationStructure = *res->blas;
 		blasInfo.scratchData.deviceAddress = scratchAddr;
 		const std::array<vk::AccelerationStructureBuildRangeInfoKHR, 2> blasRange = {
-			vk::AccelerationStructureBuildRangeInfoKHR(opaqueTris, 0, 0, 0),
-			vk::AccelerationStructureBuildRangeInfoKHR(netTris, opaqueTris * 3 * sizeof(u32), 0, 0),
+			vk::AccelerationStructureBuildRangeInfoKHR(maxTris, 0, 0, 0),
+			vk::AccelerationStructureBuildRangeInfoKHR(netTris, 0, 0, 0),
 		};
 		const vk::AccelerationStructureBuildRangeInfoKHR *blasRanges = blasRange.data();
 		cmdBuffer.buildAccelerationStructuresKHR(blasInfo, blasRanges);
@@ -1319,7 +1814,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	vk::DescriptorBufferInfo positionsInfo(*res->vertices->buffer, 0, VK_WHOLE_SIZE);
 	vk::DescriptorBufferInfo indicesInfo(*res->indices->buffer, 0, VK_WHOLE_SIZE);
 	vk::DescriptorBufferInfo cornerNormalsInfo(*res->cornerNormals->buffer, 0, VK_WHOLE_SIZE);
-	std::array<vk::WriteDescriptorSet, 10> writes = {
+	vk::DescriptorBufferInfo groundInfo(*res->misc->buffer, 0, 32);
+	std::array<vk::WriteDescriptorSet, 11> writes = {
 		vk::WriteDescriptorSet(descSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
 		vk::WriteDescriptorSet(descSet, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
 		vk::WriteDescriptorSet(descSet, 2, 0, vk::DescriptorType::eCombinedImageSampler, mulInfo),
@@ -1330,6 +1826,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		vk::WriteDescriptorSet(descSet, 7, 0, vk::DescriptorType::eStorageBuffer, nullptr, positionsInfo),
 		vk::WriteDescriptorSet(descSet, 8, 0, vk::DescriptorType::eStorageBuffer, nullptr, indicesInfo),
 		vk::WriteDescriptorSet(descSet, 9, 0, vk::DescriptorType::eStorageBuffer, nullptr, cornerNormalsInfo),
+		vk::WriteDescriptorSet(descSet, 10, 0, vk::DescriptorType::eStorageBuffer, nullptr, groundInfo),
 	};
 	device.updateDescriptorSets(writes, nullptr);
 
@@ -1357,14 +1854,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	pc.fx[0] = 0.95f; pc.fx[1] = 0.99f;
 	pc.fx[2] = (effects & 4) ? 0.5f : 0.f;				// ambient occlusion
 	pc.fx[3] = readsColor && (effects & 8) ? 0.35f : 0.f;	// bounce light
-	pc.ground[0] = groundTop;
-	pc.ground[1] = groundTop - groundLow + 0.1f;
-	pc.ground[2] = groundValid ? 1.f : 0.f;
-	if (groundValid)
-	{
-		pc.up[0] = upDir.x; pc.up[1] = upDir.y; pc.up[2] = upDir.z;
-	}
-	pc.ground[3] = 0.f;
+	// (the court's up direction and layers come from the compute shaders, see initGround())
 
 	// The color is read by pass 1
 	const vk::ImageSubresourceRange colorRange(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1);

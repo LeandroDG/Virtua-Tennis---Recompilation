@@ -59,7 +59,8 @@ protected:
 	BufferData* GetMainBuffer(u32 size, vk::BufferUsageFlags extraFlags = {})
 	{
 		const vk::BufferUsageFlags usageFlags
-			{ vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eUniformBuffer | extraFlags };
+			{ vk::BufferUsageFlagBits::eVertexBuffer | vk::BufferUsageFlagBits::eIndexBuffer | vk::BufferUsageFlagBits::eUniformBuffer
+				| vk::BufferUsageFlagBits::eStorageBuffer | extraFlags };	// (storage: read by the ray tracing's compute shaders)
 		BufferData *buffer;
 		if (!mainBuffers.empty())
 		{
@@ -277,7 +278,8 @@ protected:
 		if (applyAO && config::SSAO && !rayTracing)
 			ssao.apply(currentCommandBuffer, colorView, depthView, extent, commandPool);
 		if (rayTracing)
-			rtShadows.apply(currentCommandBuffer, colorImage, colorView, depthView, extent, *rendContext, matrices.GetViewportMatrix(), commandPool);
+			rtShadows.apply(currentCommandBuffer, colorImage, colorView, depthView, extent, *rendContext, matrices.GetViewportMatrix(), commandPool,
+					curMainBuffer, offsets.indexOffset);
 		currentCommandBuffer.beginRenderPass(vk::RenderPassBeginInfo(after, framebuffer, vk::Rect2D({ 0, 0 }, extent)), vk::SubpassContents::eInline);
 		currentCommandBuffer.setViewport(0, vk::Viewport(0.0f, 0.0f, (float)extent.width, (float)extent.height, 1.0f, 0.0f));
 		currentCommandBuffer.setScissor(0, baseScissor);

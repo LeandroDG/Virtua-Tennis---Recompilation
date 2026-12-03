@@ -1488,6 +1488,27 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			groundPlane = true;
 		}
 	}
+	// With the world frame (the static world's model space), heights are measured from its origin
+	// along its exact vertical: the layer bins below stay put in the world. Measured from the
+	// camera, their edges slid along the ground as it moved, and the court's height jumped by up to
+	// a bin (10 cm) from frame to frame: shadows and their edges shook (VT1 close-ups).
+	float hOff = 0.f, binCentre = 0.f;
+	static const bool groundWorld = getenv("VNBA_RT_GROUND_WORLD") == nullptr || atoi(getenv("VNBA_RT_GROUND_WORLD")) != 0;
+	if (groundPlane && cam.worldValid && groundWorld)
+	{
+		const glm::vec3 wy(cam.world[1], cam.world[4], cam.world[7]);
+		const float wl = glm::length(wy);
+		if (wl > 1e-4f && std::abs(glm::dot(wy / wl, upDir)) > 0.9986f)	// within ~3 deg
+		{
+			const float sign = glm::dot(wy, upDir) > 0.f ? 1.f : -1.f;
+			const float planeBefore = groundPlaneH;
+			const glm::vec3 seedPoint = upDir * planeBefore;
+			upDir = wy / wl * sign;
+			groundPlaneH = glm::dot(seedPoint, upDir);
+			hOff = glm::dot(glm::vec3(cam.world[9], cam.world[10], cam.world[11]), upDir);
+			binCentre = 0.5f;	// bins centred on the world's heights (the court at 0)
+		}
+	}
 	auto flatHeight = [&](u32 a, u32 b, u32 c, float& h, float& area) {
 		const glm::vec3 p0 = vertexAt(a), p1 = vertexAt(b), p2 = vertexAt(c);
 		const glm::vec3 nrm = glm::cross(p1 - p0, p2 - p0);
@@ -1508,10 +1529,10 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		{
 			float h, area;
 			if (flatHeight(indices[i], indices[i + 1], indices[i + 2], h, area))
-				layers[(int)std::floor(h / 0.1f)] += area;
+				layers[(int)std::floor((h - hOff) / 0.1f + binCentre)] += area;
 		}
 		// the court's top layer: the largest around the court's plane
-		const int planeBin = (int)std::floor(groundPlaneH / 0.1f);
+		const int planeBin = (int)std::floor((groundPlaneH - hOff) / 0.1f + binCentre);
 		int dominant = 0;
 		float dominantArea = 0.f;
 		for (const auto& [bin, area] : layers)
@@ -1539,9 +1560,10 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			for (const auto& [bin, area] : layers)
 				if (bin > top && bin - dominant <= 10 && area > dominantArea * 0.002f)
 					above = std::max(above, bin);
-			groundTop = (top + 0.5f) * 0.1f;
-			groundLow = low * 0.1f;
-			const float aboveTop = (above + 1) * 0.1f;
+			// (bin b covers heights [b - binCentre, b + 1 - binCentre) x 0.1 above hOff)
+			groundTop = (top + 0.5f - binCentre) * 0.1f + hOff;
+			groundLow = (low - binCentre) * 0.1f + hOff;
+			const float aboveTop = (above + 1 - binCentre) * 0.1f + hOff;
 			groundValid = true;
 			// drop the other layers' triangles
 			size_t out = 0;

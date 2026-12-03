@@ -169,6 +169,17 @@ library and denoiser.
 - **Performance**: 16 contact rays and the beams are the big costs; pool the per-frame buffers and
   keep a persistent static BLAS once world space exists.
 
+## Step 0 result (world frame)
+
+Done: every 3D draw call's model-to-view matrix is rebuilt from XMTRX and the captured projection;
+at latch the largest group of identical matrices is the static world (`RtCamera::world`). On the
+Tokyo final the world is the court model's space: the net's centre is at (0, 4.7, 0) in every shot,
+scale 1, world up = +y, x along the net, z down the court (the court frame of the configs is world
+(x, z, y)). The building fly-in and the player close-ups have their own worlds (a city model, the
+close-up set); a world counts as the court's when its origin lies on the detected ground.
+Frame-to-frame camera motion (`viewToPrevView`) comes from consecutive world matrices; a jump over
+~5 m or a turn over ~25 degrees is a cut.
+
 ## Plan
 
 0. Draw-call capture: per-draw model pointer + matrix latched with the frame; court frame from the

@@ -139,6 +139,44 @@ float guestFloat(u32 addr)
 // that agree (within ~2.5 deg) is the static world (court, stands, chairs); players' limbs are
 // rotated. Without such a group (e.g. close-ups) the previous direction is kept.
 std::vector<std::array<float, 3>> upSamples;
+// Each 3D draw call's model-to-view matrix (3x4, rows view x, y, w, then the translation), for
+// the world frame (aot_rt_latch)
+std::vector<std::array<float, 12>> drawMatrices;
+
+// The largest group of draw calls with the same model-to-view matrix: the static world (court,
+// stands, ground, all modelled in world space). Players, chairs, ball boys each have their own.
+u32 estimateWorld(std::array<float, 12>& world)
+{
+	size_t best = 0, bestCount = 0;
+	auto same = [](const std::array<float, 12>& a, const std::array<float, 12>& b) {
+		// rotation within ~0.1%, translation within 1% of its size or 0.5 unit
+		float scale = std::abs(a[0]) + std::abs(a[4]) + std::abs(a[8]) + 1e-6f;
+		for (int k = 0; k < 9; k++)
+			if (std::abs(a[k] - b[k]) > 1e-3f * scale)
+				return false;
+		float tl = std::sqrt(a[9] * a[9] + a[10] * a[10] + a[11] * a[11]);
+		for (int k = 9; k < 12; k++)
+			if (std::abs(a[k] - b[k]) > std::max(0.5f, 0.01f * tl))
+				return false;
+		return true;
+	};
+	for (size_t i = 0; i < drawMatrices.size(); i++)
+	{
+		size_t count = 0;
+		for (const auto& m : drawMatrices)
+			if (same(drawMatrices[i], m))
+				count++;
+		if (count > bestCount)
+		{
+			bestCount = count;
+			best = i;
+		}
+	}
+	if (bestCount < 3)
+		return 0;
+	world = drawMatrices[best];
+	return (u32)bestCount;
+}
 std::array<float, 3> lastUp {};
 bool lastUpValid = false;
 
@@ -196,6 +234,21 @@ void updateCamera(const Sh4Context *ctx)
 	if (fy < 300.f || fy > 10000.f || fx < 300.f || fx > 10000.f || std::abs(dot(X, Y)) > 1e-3f * fx * fy * n0sq)
 		return;
 
+	// model-to-view: view x = (sx - cx) w / fx = (r1.p + t1 - cx (r0.p + t0)) / fx, likewise y; w
+	{
+		std::array<float, 12> m;
+		const float t[3] = { ctx->xf[12], ctx->xf[13], ctx->xf[14] };
+		for (int k = 0; k < 3; k++)
+		{
+			m[k] = X[k] / fx;
+			m[3 + k] = Y[k] / fy;
+			m[6 + k] = r[0][k];
+		}
+		m[9] = (t[1] - cx * t[0]) / fx;
+		m[10] = (t[2] - cy * t[0]) / fy;
+		m[11] = t[0];
+		drawMatrices.push_back(m);
+	}
 	// model y axis in view space (x right, y down, w forward)
 	{
 		float ax[3] = { X[1] / fx, Y[1] / fy, r[0][1] };
@@ -554,6 +607,14 @@ void aot_rt_latch(const void *key)
 		cam.up[k] = lastUp[k];
 	cam.upValid = lastUpValid;
 	upSamples.clear();
+	{
+		std::array<float, 12> world;
+		cam.worldAgreeing = estimateWorld(world);
+		cam.worldValid = cam.worldAgreeing != 0;
+		if (cam.worldValid)
+			std::copy(world.begin(), world.end(), cam.world);
+		drawMatrices.clear();
+	}
 	liveCaptured = false;
 
 	std::lock_guard<std::mutex> _(cameraMutex);

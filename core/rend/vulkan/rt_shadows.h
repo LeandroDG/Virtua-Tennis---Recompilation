@@ -89,4 +89,11 @@ private:
 	std::vector<u32> indices;
 	std::vector<float> netUVs;
 	std::vector<TranslucentRange> trRanges;
+	// Camera motion for temporal reuse: the previous frame's world-to-view matrix (world frame, see
+	// RtCamera::world) and viewToPrevView = previous world-to-view * inverse(current), identity and
+	// invalid across a camera cut or a frame without the world
+	glm::mat4 prevWorldToView { 1.f };
+	bool prevWorldValid = false;
+	glm::mat4 viewToPrevView { 1.f };
+	bool viewToPrevValid = false;
 };

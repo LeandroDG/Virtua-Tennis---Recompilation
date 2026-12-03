@@ -1016,6 +1016,42 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const RtCamera cam = aot_rt_camera(&ctx);
 	if (!cam.valid)
 		return;
+	// Camera motion since the previous frame, from the world frame (the static world is rigid). A
+	// different world (another scene) or a projection change is a cut: no reuse.
+	{
+		viewToPrevValid = false;
+		if (cam.worldValid)
+		{
+			glm::mat4 w(1.f);
+			for (int r = 0; r < 3; r++)
+			{
+				for (int k = 0; k < 3; k++)
+					w[k][r] = cam.world[r * 3 + k];
+				w[3][r] = cam.world[9 + r];
+			}
+			if (prevWorldValid)
+			{
+				// (a cut: the camera jumps more than ~5 m or turns more than ~25 deg in a frame)
+				const glm::mat4 m = prevWorldToView * glm::inverse(w);
+				const float jump = glm::length(glm::vec3(m[3]));
+				const float turn = m[0][0] + m[1][1] + m[2][2];
+				if (jump < 50.f && turn > 1.f + 2.f * 0.9f)
+				{
+					viewToPrevView = m;
+					viewToPrevValid = true;
+				}
+			}
+			prevWorldToView = w;
+			prevWorldValid = true;
+		}
+		else
+			prevWorldValid = false;
+		if (!viewToPrevValid)
+			viewToPrevView = glm::mat4(1.f);
+		if (getenv("VNBA_RT_LOGWORLD") != nullptr && FrameCount % 25 == 0)
+			WARN_LOG(RENDERER, "RT motion: frame %u %s move %.2f", FrameCount, viewToPrevValid ? "reuse" : "cut",
+					glm::length(glm::vec3(viewToPrevView[3])));
+	}
 	// View-space vertices: w = 1/z, x = (sx - cx) w / fx, y = (sy - cy) w / fy.
 	// Far background and 2D overlays (w out of range) are left out.
 	constexpr float minW = 2.f, maxW = 5000.f;
@@ -1257,6 +1293,28 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		if (aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
 			addTriangles(pp);
 	const u32 netTris = (u32)(indices.size() / 3) - opaqueTris;
+	// (VNBA_RT_LOGWORLD: the world frame and where the net's centre and the camera are in it)
+	if (getenv("VNBA_RT_LOGWORLD") != nullptr && FrameCount % 25 == 0)
+	{
+		glm::vec3 netCentre(0.f);
+		for (size_t i = (size_t)opaqueTris * 3; i < ((size_t)opaqueTris + netMeshTris) * 3; i++)
+			netCentre += vertexAt(indices[i]);
+		if (netMeshTris > 0)
+			netCentre /= (float)(netMeshTris * 3);
+		if (cam.worldValid)
+		{
+			const glm::mat3 R = glm::transpose(glm::mat3(cam.world[0], cam.world[1], cam.world[2], cam.world[3], cam.world[4],
+					cam.world[5], cam.world[6], cam.world[7], cam.world[8]));
+			const glm::vec3 t(cam.world[9], cam.world[10], cam.world[11]);
+			const glm::mat3 Ri = glm::inverse(R);
+			const glm::vec3 netW = Ri * (netCentre - t), camW = Ri * -t;
+			WARN_LOG(RENDERER, "RT world: frame %u draws %u scale %.4f net(world) %.1f %.1f %.1f (%u tris) camera(world) %.1f %.1f %.1f up(world) %.3f %.3f %.3f",
+					FrameCount, cam.worldAgreeing, glm::length(R[0]), netW.x, netW.y, netW.z, netMeshTris, camW.x, camW.y, camW.z,
+					(Ri * upDir).x, (Ri * upDir).y, (Ri * upDir).z);
+		}
+		else
+			WARN_LOG(RENDERER, "RT world: frame %u none", FrameCount);
+	}
 	if (opaqueTris == 0)
 		return;
 	// Glowing things (aot_rt_emitter): their triangles, area lights (up to 256), and their colours
@@ -1350,16 +1408,34 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	lightData[28] = bodyCone;
 	lightData[29] = bodyStrength;
 	bool beamsOn = false;
-	if (cam.floodlights > 0 && groundValid && netMeshTris > 0)
+	// The court frame: centre on the ground under the net's middle, across = along the net, along =
+	// down the court, up. From the world frame (the court model's space: origin there, y up), when
+	// this frame's static world is the court's (its origin on the ground): the lights stay when the
+	// net leaves the view. Otherwise from the net in view (principal axis of its vertices).
+	glm::vec3 centre(0.f), across(0.f), along(0.f);
+	bool courtFrame = false;
+	if (cam.worldValid && groundValid)
 	{
-		glm::vec3 centre(0.f);
+		const glm::vec3 t(cam.world[9], cam.world[10], cam.world[11]);
+		const glm::vec3 wx(cam.world[0], cam.world[3], cam.world[6]), wy(cam.world[1], cam.world[4], cam.world[7]),
+				wz(cam.world[2], cam.world[5], cam.world[8]);
+		const float s = glm::length(wy);
+		if (s > 1e-4f && std::abs(glm::dot(t, upDir) - groundTop) < 1.f && glm::dot(wy / s, upDir) > 0.99f)
+		{
+			centre = t;
+			across = wx / s;
+			along = wz / s;
+			courtFrame = true;
+		}
+	}
+	if (!courtFrame && groundValid && netMeshTris > 0)
+	{
 		const size_t first = (size_t)opaqueTris * 3, count = (size_t)netMeshTris * 3;
 		for (size_t i = first; i < first + count; i++)
 			centre += vertexAt(indices[i]);
 		centre /= (float)count;
 		// on the ground (the court's top layer)
 		centre -= upDir * (glm::dot(centre, upDir) - groundTop);
-		// direction: principal axis of the net's vertices across the ground
 		glm::vec3 a = glm::normalize(glm::abs(upDir.x) < 0.9f ? glm::cross(upDir, glm::vec3(1, 0, 0)) : glm::cross(upDir, glm::vec3(0, 1, 0)));
 		glm::vec3 b = glm::cross(upDir, a);
 		float saa = 0.f, sab = 0.f, sbb = 0.f;
@@ -1372,8 +1448,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			sbb += db * db;
 		}
 		const float angle = 0.5f * std::atan2(2.f * sab, saa - sbb);
-		const glm::vec3 across = a * std::cos(angle) + b * std::sin(angle);
-		const glm::vec3 along = glm::cross(upDir, across);
+		across = a * std::cos(angle) + b * std::sin(angle);
+		along = glm::cross(upDir, across);
+		courtFrame = true;
+	}
+	if (cam.floodlights > 0 && courtFrame)
+	{
 		static const int rays = std::clamp(getenv("VNBA_RT_LIGHT_RAYS") ? atoi(getenv("VNBA_RT_LIGHT_RAYS")) : 2, 1, 16);
 		static const bool bodies = getenv("VNBA_RT_LIGHT_BODY") ? atoi(getenv("VNBA_RT_LIGHT_BODY")) != 0 : true;
 		// a floodlight bank, ~1.5 m across

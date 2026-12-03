@@ -35,6 +35,13 @@ struct RtCamera
 	// directional light only.
 	u32 floodlights = 0;
 	float flood[4][4] {};
+	// World space: the static world's model space (court, stands, ground are modelled in it and drawn
+	// with the same matrix). world[12] maps a world point p to view space: view = R p + t, R = the
+	// 3x3 row-major in world[0..8] (rows: view x, y, w; it carries the model scale), t = world[9..11].
+	// worldAgreeing: draw calls that used it this frame (0: not found, world invalid).
+	float world[12] {};
+	bool worldValid = false;
+	u32 worldAgreeing = 0;
 	// world up direction in the same view space
 	float up[3] {};
 	bool upValid = false;

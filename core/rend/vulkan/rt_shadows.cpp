@@ -754,14 +754,15 @@ void main()
 	uint slot = R.triPrefix + j - 2u;
 	uvec3 tri = uvec3(pc.vertCount);
 	// The 3D tutorial props (joystick, buttons, the arrow of "how to play") are untextured opaque
-	// models drawn into the scene: they mustn't cast shadows. (The ball, also untextured, is ~1 unit.)
+	// models drawn into the scene: they mustn't cast shadows. (The ball, also untextured, is ~1 unit.
+	// No upper size: the shot arrow of VT2's "how to play" spans more than 5 m.)
 	bool prop = false;
 	if ((R.flags & 1u) != 0u && bounds[r * 6u] != int(0x80000000u))
 	{
 		float size = -1e30;
 		for (uint k = 0u; k < 3u; k++)
 			size = max(size, orderedFloat(bounds[r * 6u + k]) - orderedFloat(~bounds[r * 6u + 3u + k]));
-		prop = size > 2.0 && size < 50.0;
+		prop = size > 2.0;
 	}
 	uint v = idxAt(R.first + j);
 	if (!prop && v < pc.vertCount)
@@ -1527,6 +1528,24 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	{
 		if (pp.count < 3 || (size_t)pp.first + pp.count > ctx.idx.size() || aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
 			continue;
+		if (!pp.pcw.Texture && getenv("VNBA_RT_LOGPROPS") != nullptr)
+		{
+			float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f, z0 = 1e9f, z1 = -1e9f;
+			for (u32 j = 0; j < pp.count; j++)
+			{
+				const u32 v = ctx.idx[pp.first + j];
+				if (v >= ctx.verts.size())
+					continue;
+				const Vertex& vx = ctx.verts[v];
+				x0 = std::min(x0, vx.x); x1 = std::max(x1, vx.x);
+				y0 = std::min(y0, vx.y); y1 = std::max(y1, vx.y);
+				z0 = std::min(z0, vx.z); z1 = std::max(z1, vx.z);
+			}
+			const Vertex& v0 = ctx.verts[ctx.idx[pp.first]];
+			NOTICE_LOG(RENDERER, "untextured op: count %u screen %.0f-%.0f x %.0f-%.0f w %.1f-%.1f tsp %08x isp %08x pcw %08x col %02x%02x%02x%02x",
+					pp.count, x0, x1, y0, y1, z1 > 0 ? 1.f / z1 : 0.f, z0 > 0 ? 1.f / z0 : 0.f, pp.tsp.full, pp.isp.full, pp.pcw.full,
+					v0.col[0], v0.col[1], v0.col[2], v0.col[3]);
+		}
 		casterRanges.push_back({ pp.first, pp.count, totalIdx, maxTris, pp.pcw.Texture ? 0u : 1u, {} });
 		totalIdx += pp.count;
 		maxTris += pp.count - 2;

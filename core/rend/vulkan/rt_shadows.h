@@ -61,11 +61,15 @@ public:
 	// Outside a render pass: color in eColorAttachmentOptimal, depth in eDepthStencilReadOnlyOptimal.
 	// viewportMatrix maps PVR screen coordinates to the render target's pixels.
 	// colorImage (sampled usage) is read for the bounce light; without it the bounce is off.
+	// mainBuffer: the drawer's buffer holding this frame's ctx.verts (offset 0) and ctx.idx (indexOffset),
+	// read by the compute shaders that build the triangles
 	void apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, vk::ImageView colorView, vk::ImageView depthView,
-			const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager);
+			const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager,
+			vk::Buffer mainBuffer, vk::DeviceSize indexOffset);
 
 private:
 	bool init();
+	bool initPrep();
 	void createShadowImages(u32 width, u32 height);
 
 	bool initDone = false;
@@ -95,11 +99,26 @@ private:
 	vk::UniqueDescriptorPool descPool;
 	std::vector<vk::DescriptorSet> descSets;
 	u32 descIndex = 0;
-	std::vector<float> positions;
-	std::vector<u32> indices;
+	// Compute shaders building the opaque triangles, their smooth normals and the court's layers on
+	// the GPU (see RTPrepShader)
+	bool prepFailed = false;
+	vk::UniqueDescriptorSetLayout prepDescSetLayout;
+	vk::UniquePipelineLayout prepPipelineLayout;
+	std::vector<vk::UniquePipeline> prepPipelines;
+	vk::UniqueDescriptorPool prepDescPool;
+	std::vector<vk::DescriptorSet> prepDescSets;
+	struct CasterRange
+	{
+		u32 first;		// in ctx.idx
+		u32 count;
+		u32 idxPrefix;	// sum of the previous ranges' counts
+		u32 triPrefix;	// first triangle slot: sum of the previous ranges' count - 2
+		u32 flags;		// 1: untextured (may be a tutorial prop)
+		u32 pad[3];
+	};
+	std::vector<CasterRange> casterRanges;
+	std::vector<u32> netIndices;
 	std::vector<float> netUVs;
-	std::vector<float> cornerNormals;
-	std::vector<std::pair<u64, u32>> cornerKeys;
 	std::vector<TranslucentRange> trRanges;
 	// Camera motion for temporal reuse: the previous frame's world-to-view matrix (world frame, see
 	// RtCamera::world) and viewToPrevView = previous world-to-view * inverse(current), identity and

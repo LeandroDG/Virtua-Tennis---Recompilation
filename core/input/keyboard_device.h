@@ -66,8 +66,8 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
-		set_button(EMU_BTN_RT_MODE, 60);		// F3
 		set_button(EMU_BTN_HDTEXTURES, 67);		// F10
+		set_button(EMU_BTN_RT_MODE, 60);		// F3
 
 		dirty = false;
 	}

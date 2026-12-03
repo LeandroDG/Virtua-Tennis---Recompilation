@@ -511,6 +511,9 @@ void ta_vtx_ListInit(bool continuation)
 		taRenderPass++;
 	SetCurrentTARC(TA_OL_BASE);
 	ta_tad.ClearPartial();
+	// a new list: the model draws recorded for an abandoned one don't belong to it
+	if (!continuation)
+		ta_ctx->rend.modelDraws.clear();
 	markObjectListBlocks(taRenderPass);
 
 	ta_cur_state = TAS_NS;

@@ -270,8 +270,11 @@ PnPatch stripPatch(const ModelSmoothCache::Strip& strip, u32 k)
 
 // Decals (shirt logos...) are translucent strips of the same model floating just above the
 // surface. They follow the curved surface under them, else the bulge swallows them.
-constexpr float DecalMaxDistance = 1.5f;
-constexpr float DefaultCreaseAngle = 75.f;	// model units (the logos float ~0.35 above the shirt)
+constexpr float DecalMaxDistance = 1.5f;	// model units (the logos float ~0.35 above the shirt)
+// faces meeting at a sharper angle keep their edge (VNBA_MODEL_SMOOTH_CREASE)
+constexpr float DefaultCreaseAngle = 75.f;
+// a model whose curved surface moves further than this share of its thickness is drawn as it is
+constexpr float MaxBulgeRatio = 0.4f;
 
 // Nearest opaque triangle under point q: plane distance and barycentrics (clamped to the triangle)
 bool findAttach(const ModelSmoothCache& cache, const V3& q, ModelSmoothCache::Attach& best, bool strict)
@@ -379,6 +382,48 @@ void attachDecals(ModelSmoothCache& cache, int n)
 		evalDecal(cache, strip, n);
 		cache.decalStrips++;
 	}
+}
+}
+
+namespace
+{
+// How far the curved surface moves from the flat triangles, and the model's thickness (its smallest
+// bounding box side): a thin slab with large faces (a folded towel) would swell like a cushion
+void measureBulge(ModelSmoothCache& cache, int n)
+{
+	V3 lo { 1e30f, 1e30f, 1e30f }, hi { -1e30f, -1e30f, -1e30f };
+	float bulge = 0.f;
+	for (const ModelSmoothCache::Strip& strip : cache.strips)
+	{
+		if (strip.translucent)
+			continue;
+		for (u32 i = 0; i < strip.count; i++)
+		{
+			const V3 p = at(strip.corners, i);
+			lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
+			hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+		}
+		for (u32 k = 0; k + 2 < strip.count; k++)
+		{
+			if (strip.triGrid[k] < 0)
+				continue;
+			u32 i0, i1, i2;
+			triCorners(k, i0, i1, i2);
+			const V3 A = at(strip.corners, i0), B = at(strip.corners, i1), C = at(strip.corners, i2);
+			const float *g = &strip.grid[strip.triGrid[k]];
+			for (int r = 0; r <= n; r++)
+				for (int c = 0; c <= n - r; c++, g += 3)
+				{
+					const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
+					const V3 d = V3 { g[0], g[1], g[2] } - (A * u + B * v + C * w);
+					bulge = std::max(bulge, std::sqrt(d.dot(d)));
+				}
+		}
+	}
+	cache.bulge = bulge;
+	cache.thickness = hi.x >= lo.x ? std::min({ hi.x - lo.x, hi.y - lo.y, hi.z - lo.z }) : 0.f;
+	// bodies curve by up to ~30 % of their thickness; a folded towel ~45 %, a racket frame ~75 %
+	cache.tooCurved = cache.thickness > 0.f && bulge > MaxBulgeRatio * cache.thickness;
 }
 }
 
@@ -528,6 +573,9 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 				V3 f { e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
 				const float len = std::sqrt(f.dot(f));
 				t.face = len > 0.f ? f * (1.f / len) : V3 { 0, 0, 0 };
+				// strips don't all start with the same winding: orient the face like its normals
+				if (t.face.dot(t.v[0]->n + t.v[1]->n + t.v[2]->n) < 0.f)
+					t.face = t.face * -1.f;
 				t.valid = t.valid && len > 0.f;
 			}
 			if (t.valid)
@@ -624,6 +672,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 			evalTriangle(P, N, bits, n, &strip.grid[strip.triGrid.back()]);
 		}
 	}
+	measureBulge(*cache, n);
 	attachDecals(*cache, n);
 	return cache;
 }

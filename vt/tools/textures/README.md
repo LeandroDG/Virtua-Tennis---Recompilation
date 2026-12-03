@@ -31,6 +31,13 @@ Upscaler: 4x-UltraSharpV2 gave the cleanest faces, clothes and text of the model
 RealWebPhoto v4, FSDedither). VT2's crowd cut-outs (`*kyaku*` sources) have a dark fringe just inside their alpha edge that the upscale
 turns into a halo, so their upscaled alpha is shrunk by 2 output pixels (`install.py --erode-alpha kyaku`).
 
+## Seams between textures
+
+The upscaler shifts brightness and contrast a little, differently for each texture, so where two textures
+meet on a model (face and neck, sleeve and arm) the seam showed more than in the original. `colorlock.py`
+keeps only the upscale's detail finer than 2 original texels and takes the coarser colour from the original,
+so neighbouring textures match again as they do in the original.
+
 ## Player faces
 
 With `--face-model`, `facefix.py` runs a face restoration model (CodeFormer, or GFPGAN) on the player face
@@ -60,6 +67,7 @@ One VT1 face (`71ab7f7becf8a55e`) is left out: the model painted glasses on it.
 - `pvrtex.py`: PVR decode, record sizes, Flycast hash
 - `alphaprep.py`: colour bleed under transparent pixels before upscaling; 1-bit alpha re-threshold after
 - `upscale.py`: spandrel super-resolution with tiling and alpha
+- `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player face textures
 - `install.py`: hardlinks one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above

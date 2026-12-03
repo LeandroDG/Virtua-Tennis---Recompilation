@@ -8,6 +8,7 @@ Steps (all deterministic for a given ROM, model and GPU):
   2. alphaprep    bleed colours under transparent pixels
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
+     colorlock    coarse colour from the original, detail from the upscale (no seams between textures)
   5. facefix.py   player faces only: face model blended over the upscale (with --face-model)
   6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sprites get their alpha edge eroded)
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
@@ -41,6 +42,7 @@ def main():
         run(os.path.join(HERE, 'alphaprep.py'), 'prep', orig, prep)
         run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', prep, '-o', up)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
+        run(os.path.join(HERE, 'colorlock.py'), prep, final, final)
         images = final
         if a.face_model:
             run(os.path.join(HERE, 'facefix.py'), orig, final, final, '--model', a.face_model)

@@ -17,6 +17,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "dx11_renderer.h"
+#include "rend/hires_rtt.h"
 #include "dx11context.h"
 #include "hw/pvr/ta.h"
 #include "hw/pvr/pvr_mem.h"
@@ -1134,10 +1135,14 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 	u32 h = rendContext->framebufferHeight / scale;
 	if (config::RenderToTextureBuffer)
 	{
+		// Mip level the GPU box-filters the pass down to: bigger than native when the scale isn't a power of two
+		const UINT level = scale > 1 ? hiresRttMipLevel(scale) : 0;
+		const u32 readW = rendContext->framebufferWidth >> level;
+		const u32 readH = rendContext->framebufferHeight >> level;
 		D3D11_TEXTURE2D_DESC desc;
 		rttTexture->GetDesc(&desc);
-		desc.Width = w;
-		desc.Height = h;
+		desc.Width = readW;
+		desc.Height = readH;
 		desc.MipLevels = 1;
 		desc.MiscFlags = 0;
 		desc.Usage = D3D11_USAGE_STAGING;
@@ -1166,10 +1171,7 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 		ComPtr<ID3D11Texture2D>& stagingTex = rttStagingTex;
 		if (scale > 1)
 		{
-			// Box-filter the high-resolution pass down to the native size with the GPU mipmap chain
-			UINT level = 0;
-			while ((1 << level) < scale)
-				level++;
+			// Box-filter the high-resolution pass down with the GPU mipmap chain
 			D3D11_TEXTURE2D_DESC mipDesc{};
 			if (rttMipTex)
 				rttMipTex->GetDesc(&mipDesc);
@@ -1193,7 +1195,7 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 			}
 			deviceContext->CopySubresourceRegion(rttMipTex, 0, 0, 0, 0, rttTexture, 0, nullptr);
 			deviceContext->GenerateMips(rttMipView);
-			D3D11_BOX box{ 0, 0, 0, w, h, 1 };
+			D3D11_BOX box{ 0, 0, 0, readW, readH, 1 };
 			deviceContext->CopySubresourceRegion(stagingTex, 0, 0, 0, 0, rttMipTex, level, &box);
 		}
 		else
@@ -1202,11 +1204,11 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 		}
 
 		PixelBuffer<u32>& tmp_buf = rttReadBuf;
-		if (rttReadW != w || rttReadH != h)
+		if (rttReadW != readW || rttReadH != readH)
 		{
-			tmp_buf.init(w, h);
-			rttReadW = w;
-			rttReadH = h;
+			tmp_buf.init(readW, readH);
+			rttReadW = readW;
+			rttReadH = readH;
 		}
 		u8 *p = (u8 *)tmp_buf.data();
 		HRESULT hr;
@@ -1218,23 +1220,31 @@ void DX11Renderer::readRttRenderTarget(u32 texAddress)
 			WARN_LOG(RENDERER, "Failed to map staging RTT texture");
 			return;
 		}
-		if (w * sizeof(u32) == mappedSubres.RowPitch) {
-			memcpy(p, mappedSubres.pData, w * h * sizeof(u32));
+		if (readW * sizeof(u32) == mappedSubres.RowPitch) {
+			memcpy(p, mappedSubres.pData, readW * readH * sizeof(u32));
 		}
 		else
 		{
 			u8 *src = (u8 *)mappedSubres.pData;
-			for (u32 y = 0; y < h; y++)
+			for (u32 y = 0; y < readH; y++)
 			{
-				memcpy(p, src, w * sizeof(u32));
-				p += w * sizeof(u32);
+				memcpy(p, src, readW * sizeof(u32));
+				p += readW * sizeof(u32);
 				src += mappedSubres.RowPitch;
 			}
 		}
 		deviceContext->Unmap(stagingTex, 0);
 
+		u8 *pixels = (u8 *)tmp_buf.data();
+		std::vector<u8> native;
+		if (readW != w || readH != h)
+		{
+			native.resize(w * h * 4);
+			hiresRttResample(pixels, readW, readH, native.data(), w, h);
+			pixels = native.data();
+		}
 		u16 *dst = (u16 *)&vram[texAddress];
-		WriteTextureToVRam<2, 1, 0, 3>(w, h, (u8 *)tmp_buf.data(), dst, rendContext->fb_W_CTRL, rendContext->fb_W_LINESTRIDE * 8, rendContext->fbClip);
+		WriteTextureToVRam<2, 1, 0, 3>(w, h, pixels, dst, rendContext->fb_W_CTRL, rendContext->fb_W_LINESTRIDE * 8, rendContext->fbClip);
 		if (scale > 1)
 			storeHiresRtt(texAddress, w, h, scale);
 	}
@@ -1390,7 +1400,7 @@ DX11Texture *DX11Renderer::getHiresRtt(TSP tsp, TCW tcw)
 		if (!tcw.ScanOrder || tcw.VQ_Comp || tcw.PixelFmt != rttFormat || stride != e.stride)
 			return nullptr;
 		// A small pass sampled as a big texture: not worth a huge copy
-		if (texW * e.scale > 4096 || texH * e.scale > 4096)
+		if (texW * e.scale > 8192 || texH * e.scale > 8192 || texW * texH * e.scale * e.scale > 32 * 1024 * 1024)
 			return nullptr;
 		if (e.checkedFrame != FrameCount)
 		{

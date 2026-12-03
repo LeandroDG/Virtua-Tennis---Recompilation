@@ -63,6 +63,9 @@ public:
 	void dumpTexture(BaseTextureCacheData* texture, int w, int h, void *src_buffer);
 	void terminate();
 	void getPreloadProgress(int& completed, int& total, size_t& loaded_size) const;
+	// Runtime switch (not saved): while suspended, textures are not replaced
+	void toggleSuspended() { suspended = !suspended; }
+	bool isSuspended() const { return suspended; }
 
 private:
 	u8* loadTexture(u32 hash, int& width, int& height);
@@ -73,6 +76,7 @@ private:
 	void resetPreloadProgress();
 	
 	bool initialized = false;
+	std::atomic<bool> suspended { false };
 	std::vector<std::unique_ptr<BaseCustomTextureSource>> sources;
 	std::unique_ptr<WorkerThread> loaderThread;
 	std::map<u32, TextureData> preloaded_textures;

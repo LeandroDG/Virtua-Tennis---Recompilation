@@ -706,7 +706,19 @@ void OITTextureDrawer::EndFrame()
 
 		PixelBuffer<u32> tmpBuf;
 		tmpBuf.init(fbw, fbh);
-		colorAttachment->GetBufferData()->download(fbw * fbh * 4, tmpBuf.data());
+		// Mip level read back by the high-resolution downsample, bigger than native when the scale isn't a power of two
+		const u32 readW = scale > 1 ? rendContext->framebufferWidth >> hiresRttMipLevel(scale) : fbw;
+		const u32 readH = scale > 1 ? rendContext->framebufferHeight >> hiresRttMipLevel(scale) : fbh;
+		if (readW == fbw && readH == fbh)
+		{
+			colorAttachment->GetBufferData()->download(fbw * fbh * 4, tmpBuf.data());
+		}
+		else
+		{
+			std::vector<u8> mip(readW * readH * 4);
+			colorAttachment->GetBufferData()->download(mip.size(), mip.data());
+			hiresRttResample(mip.data(), readW, readH, (u8 *)tmpBuf.data(), fbw, fbh);
+		}
 		WriteTextureToVRam(fbw, fbh, (u8 *)tmpBuf.data(), dst, rendContext->fb_W_CTRL, rendContext->fb_W_LINESTRIDE * 8, rendContext->fbClip);
 		if (scale > 1)
 			hiresRttCache.store(*rendContext, textureAddr, fbw, fbh, scale, commandPool);

@@ -246,6 +246,7 @@ void CustomTexture::terminate()
 	preloaded_textures.clear();
 	resetPreloadProgress();
 	initialized = false;
+	suspended = false;
 }
 
 u8* CustomTexture::loadTexture(u32 hash, int& width, int& height)
@@ -303,7 +304,7 @@ bool CustomTexture::isTextureReplaced(BaseTextureCacheData* texture)
 
 void CustomTexture::loadCustomTextureAsync(BaseTextureCacheData *texture_data)
 {
-	if (!init())
+	if (suspended || !init())
 		return;
 
 	texture_data->custom_load_in_progress++;

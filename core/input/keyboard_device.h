@@ -17,6 +17,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #pragma once
+#include "cfg/cfg.h"
 #include "types.h"
 #include "cfg/option.h"
 #include "gamepad_device.h"
@@ -65,6 +66,7 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
+		set_button(EMU_BTN_HDTEXTURES, 67);		// F10
 		set_button(EMU_BTN_RT_MODE, 60);		// F3
 
 		dirty = false;
@@ -77,6 +79,22 @@ protected:
 	KeyboardDevice(int maple_port, const char* apiName, bool remappable = true)
 		: GamepadDevice(maple_port, apiName, remappable) {
 		refreshName();
+	}
+
+	void addDefaultBindings() override
+	{
+		// Mappings saved before the HD textures button existed get F10 for it, once (so the user can
+		// unbind it later), unless the mapping already binds the button or uses F10.
+		if (config::loadBool("input", "HdTexturesKeyAdded", false))
+			return;
+		config::saveBool("input", "HdTexturesKeyAdded", true);
+		constexpr u32 F10 = 67;
+		if (input_mapper->get_button_code(0, EMU_BTN_HDTEXTURES) == InputMapping::INVALID_CODE
+				&& input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{F10, InputMapping::InputDef::InputType::BUTTON}}) == EMU_BTN_NONE)
+		{
+			input_mapper->set_button(EMU_BTN_HDTEXTURES, F10);
+			save_mapping();
+		}
 	}
 
 	void refreshName() override

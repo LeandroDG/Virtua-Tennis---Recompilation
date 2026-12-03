@@ -24,6 +24,8 @@
 #include "emulator.h"
 #include "hw/maple/maple_devs.h"
 #include "mouse.h"
+#include "hw/pvr/Renderer_if.h"
+#include "rend/CustomTexture.h"
 #include "hw/sh4/aot/aot_rt_capture.h"
 
 #include <algorithm>
@@ -144,6 +146,12 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 			if (pressed)
 				gui_takeScreenshot();
 			break;
+		case EMU_BTN_HDTEXTURES:
+			if (pressed && custom_texture.enabled())
+			{
+				custom_texture.toggleSuspended();
+				rend_resetTextureCache();
+			}
 		case EMU_BTN_RT_MODE:
 			if (pressed && !gui_is_open())
 				aot_rt_cycle_mode();
@@ -642,6 +650,7 @@ bool GamepadDevice::find_mapping(int system /* = settings.platform.system */)
 					input_mapper = std::make_shared<InputMapping>(*input_mapper);
 				perGameMapping = perGame;
 				rumblePower = input_mapper->rumblePower;
+				addDefaultBindings();
 				return true;
 			}
 			if (!perGame)

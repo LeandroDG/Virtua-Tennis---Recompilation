@@ -214,9 +214,9 @@ GLuint takePooledRttTexture(int width, int height)
 // Box-filters the high-resolution pass down to the native size with the GPU mipmap chain
 void readHiresRtt(u8 *dst, u32 w, u32 h, int scale)
 {
-	GLint level = 0;
-	while ((1 << level) < scale)
-		level++;
+	const GLint level = hiresRttMipLevel(scale);
+	const u32 levelW = (w * scale) >> level;
+	const u32 levelH = (h * scale) >> level;
 	GLuint texture = gl.rtt.framebuffer->getTexture();
 	if (hiresFbo == 0)
 		glGenFramebuffers(1, &hiresFbo);
@@ -226,7 +226,16 @@ void readHiresRtt(u8 *dst, u32 w, u32 h, int scale)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
 	glGenerateMipmap(GL_TEXTURE_2D);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, level);
-	glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+	if (levelW == w && levelH == h)
+	{
+		glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+	}
+	else
+	{
+		std::vector<u8> mip(levelW * levelH * 4);
+		glReadPixels(0, 0, levelW, levelH, GL_RGBA, GL_UNSIGNED_BYTE, mip.data());
+		hiresRttResample(mip.data(), levelW, levelH, dst, w, h);
+	}
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
 	// Only the full-size image is sampled
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);

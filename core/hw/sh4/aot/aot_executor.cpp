@@ -176,6 +176,7 @@ bool aotRamWrite(u32 addr)
 bool aot_verify_replay;
 u32 aot_hook_pc = 0xFFFFFFFF, aot_hook_pc2 = 0xFFFFFFFF;
 void aot_run_hook(u32 pc, Sh4Context *ctx);
+void aot_run_pre_hook(u32 pc, Sh4Context *ctx);
 u32 aot_cur_block;
 bool aot_bios_read_watch;
 static std::map<u32, std::pair<u32, u32>> biosByPc;	// pc -> [lo, hi]
@@ -545,12 +546,10 @@ private:
 	{
 		blockRuns++;
 		aot_cur_block = e.vaddr;
-		if (AOT_UNLIKELY(e.vaddr == aot_hook_pc || e.vaddr == aot_hook_pc2))
-		{
-			e.fn(ctx);
-			aot_run_hook(e.vaddr, ctx);
-			return;
-		}
+		// hooked blocks still go through the profiling, verification and timing below
+		const bool hooked = AOT_UNLIKELY(e.vaddr == aot_hook_pc || e.vaddr == aot_hook_pc2);
+		if (hooked)
+			aot_run_pre_hook(e.vaddr, ctx);
 		if (AOT_UNLIKELY(profOn))
 			profile(e.vaddr);
 		if (AOT_UNLIKELY(verify))
@@ -563,6 +562,8 @@ private:
 		}
 		else
 			e.fn(ctx);
+		if (hooked)
+			aot_run_hook(e.vaddr, ctx);
 	}
 
 	// Page generation for the block at pc (0 = untracked: must hash-check every run)

@@ -4,6 +4,9 @@ target_sources(${PROJECT_NAME} PRIVATE
         aot/aot_boot.cpp
         aot/aot_static.cpp
         aot/aot_game.cpp
+        aot/aot_hooks.cpp
+        aot/aot_hooks.h
+        aot/aot_model_smooth.cpp
         dyna/blockmanager.cpp
         dyna/blockmanager.h
         dyna/decoder.cpp

@@ -72,6 +72,7 @@ struct RawStrip
 {
 	std::vector<RawVertex> v;
 	bool translucent = false;
+	bool overlay = false;	// translucent or punch-through: may be a decal
 };
 
 // Walks the model's meshes and strips. Returns false if the data doesn't look like a model.
@@ -105,12 +106,14 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 			s += 8;
 			RawStrip strip;
 			strip.translucent = ((pcw >> 24) & 7) == ListType_Translucent;
+			strip.overlay = strip.translucent || ((pcw >> 24) & 7) == ListType_Punch_Through;
 			for (u32 i = 0; i < count; i++)
 			{
 				if (triList && i > 0 && i % 3 == 0 && strips != nullptr)
 				{
 					RawStrip next;
 					next.translucent = strip.translucent;
+					next.overlay = strip.overlay;
 					strips->push_back(std::move(strip));
 					strip = std::move(next);
 				}
@@ -279,8 +282,8 @@ PnPatch stripPatch(const ModelSmoothCache::Strip& strip, u32 k)
 	return PnPatch(P, N, strip.triSmooth[k]);
 }
 
-// Decals (shirt logos...) are translucent strips of the same model floating just above the
-// surface. They follow the curved surface under them, else the bulge swallows them.
+// Decals (shirt logos, logos on bins...) are translucent or punch-through strips of the same model
+// floating just above the surface. They follow the curved surface under them, else the bulge swallows them.
 constexpr float DecalMaxDistance = 1.5f;	// model units (the logos float ~0.35 above the shirt)
 // faces meeting at a sharper angle keep their edge (VNBA_MODEL_SMOOTH_CREASE). Off by default: the
 // model's own normals mark its hard edges, and a crease angle kept racket frames polygonal
@@ -295,7 +298,7 @@ bool findAttach(const ModelSmoothCache& cache, const V3& q, ModelSmoothCache::At
 	for (u32 s = 0; s < cache.strips.size(); s++)
 	{
 		const ModelSmoothCache::Strip& strip = cache.strips[s];
-		if (strip.translucent)
+		if (strip.overlay)
 			continue;
 		for (u32 k = 0; k + 2 < strip.count; k++)
 		{
@@ -359,12 +362,12 @@ void evalDecal(ModelSmoothCache& cache, ModelSmoothCache::Strip& strip, int n)
 	}
 }
 
-// Decides which translucent strips are decals and where each of their grid points sits
+// Decides which translucent or punch-through strips are decals and where each of their grid points sits
 void attachDecals(ModelSmoothCache& cache, int n)
 {
 	for (ModelSmoothCache::Strip& strip : cache.strips)
 	{
-		if (!strip.translucent)
+		if (!strip.overlay)
 			continue;
 		// a decal: every vertex lies just above an opaque triangle of the model
 		bool decal = true;
@@ -407,7 +410,7 @@ void measureBulge(ModelSmoothCache& cache, int n)
 	float bulge = 0.f;
 	for (const ModelSmoothCache::Strip& strip : cache.strips)
 	{
-		if (strip.translucent)
+		if (strip.overlay)
 			continue;
 		for (u32 i = 0; i < strip.count; i++)
 		{
@@ -658,6 +661,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		ModelSmoothCache::Strip& strip = cache->strips[s];
 		strip.count = (u32)raw[s].v.size();
 		strip.translucent = raw[s].translucent;
+		strip.overlay = raw[s].overlay;
 		for (const RawVertex& rv : raw[s].v)
 		{
 			strip.corners.insert(strip.corners.end(), { rv.p.x, rv.p.y, rv.p.z });
@@ -771,6 +775,8 @@ std::unordered_map<u64, std::vector<Candidate>> byCell;
 // those vertices every frame so the parts meet). If their normals agree there, both sides curve it
 // the same way (keyed by draw, strip, triangle, edge); other open edges stay straight.
 std::unordered_set<u64> curvedSeams;
+// per draw call and strip: replaced by the curved surface in this list (decals follow only those)
+std::vector<std::vector<u8>> smoothedStrips;
 u32 seamEdges, curvedCount;
 inline u64 edgeId(u32 draw, u32 strip, u32 tri, u32 e) {
 	return (u64)draw << 44 | (u64)strip << 26 | (u64)tri << 2 | e;
@@ -826,7 +832,7 @@ void findSeams(const std::vector<ModelSmoothDraw>& draws)
 		for (u32 s = 0; s < model.strips.size(); s++)
 		{
 			const ModelSmoothCache::Strip& strip = model.strips[s];
-			if (strip.translucent)
+			if (strip.overlay)
 				continue;
 			for (u32 k = 0; k + 2 < strip.count; k++)
 			{
@@ -915,6 +921,9 @@ void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 	}
 	if (byCell.size() > 65536)
 		byCell.clear();
+	smoothedStrips.resize(draws.size());
+	for (u32 d = 0; d < draws.size(); d++)
+		smoothedStrips[d].assign(draws[d].model->strips.size(), 0);
 	findSeams(draws);
 }
 
@@ -940,9 +949,8 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		if (pp.count < 3)
 			continue;
 		// flat-shaded strips are hard-surface scenery meant to look faceted (the planters along the
-		// VT1 courts): left as they are
-		if (!pp.pcw.Gouraud)
-			continue;
+		// VT1 courts): left as they are, unless they are decals on a curved surface
+		const bool flatShadedStrip = !pp.pcw.Gouraud;
 		const Vertex v0 = ctx.verts[pp.first];
 		const Vertex vl = ctx.verts[pp.first + pp.count - 1];
 		const Candidate *found = nullptr;
@@ -981,6 +989,8 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		// them makes them cut through what they wrap
 		if (s.translucent && !s.decal)
 			continue;
+		if (flatShadedStrip && !s.decal)
+			continue;
 		const float *m = draws[found->draw].m;
 		const int n = model.level;
 		const ModelSmoothDraw& dr = draws[found->draw];
@@ -988,45 +998,42 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		const V3 lightDir { dr.light[0], dr.light[1], dr.light[2] };
 		auto intensity = [&](const V3& nrm) { return std::min(1.f, dr.ambient + std::max(0.f, nrm.dot(lightDir))); };
 		// a decal on a triangle whose seam is curved this frame follows that curve too
+		// a decal follows the surface under it, as that surface is drawn this frame: curved where
+		// its strip was smoothed (with this frame's curved seams), flat where it was left alone
 		const float *decalGrid = nullptr;
-		if (s.decal && !curvedSeams.empty())
+		if (s.decal)
 		{
-			bool any = false;
-			for (const ModelSmoothCache::Attach& at : s.attach)
-				if (model.strips[at.strip].triOpen[at.tri] != 0 && seamBits(found->draw, at.strip, at.tri, model.strips[at.strip]) != 0)
-				{
-					any = true;
-					break;
-				}
-			if (any)
+			const std::vector<u8>& smoothed = smoothedStrips[found->draw];
+			seamDecal.assign(s.grid.size(), 0.f);
+			size_t a = 0;
+			for (u32 k = 0; k + 2 < s.count; k++)
 			{
-				seamDecal.assign(s.grid.size(), 0.f);
-				size_t a = 0;
-				for (u32 k = 0; k + 2 < s.count; k++)
-				{
-					if (s.triGrid[k] < 0)
-						continue;
-					u32 i0, i1, i2;
-					triCorners(k, i0, i1, i2);
-					const V3 A = at(s.corners, i0), B = at(s.corners, i1), C = at(s.corners, i2);
-					float *o = &seamDecal[s.triGrid[k]];
-					for (int r = 0; r <= n; r++)
-						for (int c = 0; c <= n - r; c++, a++)
+				if (s.triGrid[k] < 0)
+					continue;
+				u32 i0, i1, i2;
+				triCorners(k, i0, i1, i2);
+				const V3 A = at(s.corners, i0), B = at(s.corners, i1), C = at(s.corners, i2);
+				float *o = &seamDecal[s.triGrid[k]];
+				for (int r = 0; r <= n; r++)
+					for (int c = 0; c <= n - r; c++, a++)
+					{
+						const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
+						const ModelSmoothCache::Attach& att = s.attach[a];
+						V3 q = A * u + B * v + C * w;
+						if (att.strip < smoothed.size() && smoothed[att.strip])
 						{
-							const float w = (float)r / n, v = (float)c / n, u = 1.f - v - w;
-							const ModelSmoothCache::Attach& att = s.attach[a];
 							const ModelSmoothCache::Strip& base = model.strips[att.strip];
 							u32 bi[3];
 							triCorners(att.tri, bi[0], bi[1], bi[2]);
 							const V3 P[3] { at(base.corners, bi[0]), at(base.corners, bi[1]), at(base.corners, bi[2]) };
 							const V3 N[3] { at(base.normals, bi[0]), at(base.normals, bi[1]), at(base.normals, bi[2]) };
 							const u32 bits = base.triSmooth[att.tri] | (base.triOpen[att.tri] ? seamBits(found->draw, att.strip, att.tri, base) : 0);
-							const V3 q = A * u + B * v + C * w + PnPatch(P, N, bits).offset(att.u, att.v, att.w);
-							*o++ = q.x; *o++ = q.y; *o++ = q.z;
+							q = q + PnPatch(P, N, bits).offset(att.u, att.v, att.w);
 						}
-				}
-				decalGrid = seamDecal.data();
+						*o++ = q.x; *o++ = q.y; *o++ = q.z;
+					}
 			}
+			decalGrid = seamDecal.data();
 		}
 		const int gridSize = (n + 1) * (n + 2) / 2;
 		out.clear();
@@ -1058,8 +1065,9 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			const Vertex& A = ctx.verts[pp.first + i0];
 			const Vertex& B = ctx.verts[pp.first + i1];
 			const Vertex& C = ctx.verts[pp.first + i2];
+			const Vertex& last = ctx.verts[pp.first + k + 2];	// gives a flat-shaded triangle its colour
 			// relighting: the game's intensity at the corners, from their normals
-			const bool doLight = relightOn && !s.translucent;
+			const bool doLight = relightOn && !s.translucent && !s.decal;
 			V3 NA {}, NB {}, NC {};
 			float IA = 1.f, IB = 1.f, IC = 1.f;
 			if (doLight)
@@ -1081,7 +1089,12 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 						break;
 					}
 					grid[gi] = lerp3(A, B, C, u, v, w);
-					if (doLight)
+					if (flatShadedStrip)
+					{
+						memcpy(grid[gi].col, last.col, 4);
+						memcpy(grid[gi].spc, last.spc, 4);
+					}
+					else if (doLight)
 					{
 						// the colour interpolated from the corners carries their lighting: rescale it
 						// to the intensity of the smoothly interpolated normal at this point
@@ -1114,6 +1127,8 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		pp.count = (u32)out.size();
 		ctx.verts.insert(ctx.verts.end(), out.begin(), out.end());
 		matched++;
+		if (!s.overlay)
+			smoothedStrips[found->draw][found->strip] = 1;
 	}
 	if (stats)
 	{

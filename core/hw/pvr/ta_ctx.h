@@ -3,6 +3,7 @@
 #include "ta_structs.h"
 #include "pvr_regs.h"
 #include "oslib/oslib.h"
+#include "ta_model_smooth.h"
 #include <glm/glm.hpp>
 
 #include <algorithm>
@@ -277,9 +278,12 @@ struct rend_context
 
 	std::vector<N2Matrix> matrices;
 	std::vector<N2LightModel> lightModels;
+	// models drawn into this list, to be smoothed (see ta_model_smooth.cpp)
+	std::vector<ModelSmoothDraw> modelDraws;
 
 	void Clear()
 	{
+		modelDraws.clear();
 		idx.clear();
 		global_param_op.clear();
 		global_param_pt.clear();
@@ -420,6 +424,7 @@ void setTileClipping(rend_context& ctx);
 void sortTriangles(rend_context& ctx, RenderPass& pass, const RenderPass& previousPass);
 void sortPolyParams(std::vector<PolyParam>& polys, int first, int end, rend_context& ctx);
 void fix_texture_bleeding(const std::vector<PolyParam>& polys, int first, int end, rend_context& ctx);
+void smoothModels(std::vector<PolyParam>& polys, int first, int end, rend_context& ctx);
 void makeIndex(std::vector<PolyParam>& polys, int first, int end, bool merge, rend_context& ctx);
 void makePrimRestartIndex(std::vector<PolyParam>& polys, int first, int end, bool merge, rend_context& ctx);
 

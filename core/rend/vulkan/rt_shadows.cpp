@@ -2184,6 +2184,13 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		if (timingCount >= 120)
 		{
 			WARN_LOG(RENDERER, "RT timing: frame %u RT pass %.3f ms (avg of %u)", FrameCount, timingSum / timingCount, timingCount);
+			// (VNBA_RT_TIMING=<file>: also appended there, flushed)
+			static FILE *timingFile = strlen(getenv("VNBA_RT_TIMING")) > 1 ? fopen(getenv("VNBA_RT_TIMING"), "a") : nullptr;
+			if (timingFile != nullptr)
+			{
+				fprintf(timingFile, "frame %u effects %x RT pass %.3f ms\n", FrameCount, aot_rt_effects(), timingSum / timingCount);
+				fflush(timingFile);
+			}
 			timingSum = 0;
 			timingCount = 0;
 		}

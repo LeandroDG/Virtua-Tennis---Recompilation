@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <unordered_map>
 
@@ -66,9 +67,13 @@ struct CacheEntry
 {
 	u64 hash = 0;
 	std::shared_ptr<const ModelSmoothCache> model;	// nullptr: not a supported model
+	u64 lastUse = 0;
 };
 // per model address and level
 std::unordered_map<u64, CacheEntry> cache;
+u64 useClock;
+// entries not drawn for this many draw calls (roughly a minute of play) are dropped
+constexpr u64 EvictAfterCalls = 200000;
 bool stats;
 double buildMs, hashMs;
 u32 builds, calls;
@@ -88,6 +93,8 @@ float guestFloat(u32 addr)
 // Subdivision level from the model's bounding sphere (header +8: centre, +20: radius) on screen
 int drawLevel(u32 model, const float *m)
 {
+	if ((model & 3) != 0 || (model & RAM_MASK) + 24 > RAM_SIZE)
+		return 1;
 	if (fixedLevel >= 0)
 		return fixedLevel;
 	const float cx = guestFloat(model + 8), cy = guestFloat(model + 12), cz = guestFloat(model + 16);
@@ -106,6 +113,18 @@ int drawLevel(u32 model, const float *m)
 	return std::clamp(1 + (int)(radiusPx / PixelsPerLevel), 1, MaxLevel);
 }
 
+CacheEntry& cacheEntry(u32 model, int level)
+{
+	// drop the models not drawn for a while (before taking a reference into the map)
+	useClock++;
+	if ((useClock & 4095) == 0 && cache.size() > 256)
+		for (auto it = cache.begin(); it != cache.end(); )
+			it = useClock - it->second.lastUse > EvictAfterCalls ? cache.erase(it) : std::next(it);
+	CacheEntry& entry = cache[(u64)model << 3 | level];
+	entry.lastUse = useClock;
+	return entry;
+}
+
 void drawModelHook(u32 pc, Sh4Context *ctx)
 {
 	if (ta_ctx == nullptr || !enabled())
@@ -119,7 +138,7 @@ void drawModelHook(u32 pc, Sh4Context *ctx)
 	auto t1 = std::chrono::steady_clock::now();
 	if (hash == 0)
 		return;
-	CacheEntry& entry = cache[(u64)model << 3 | level];
+	CacheEntry& entry = cacheEntry(model, level);
 	if (entry.hash != hash)
 	{
 		entry.hash = hash;
@@ -138,8 +157,6 @@ void drawModelHook(u32 pc, Sh4Context *ctx)
 				calls, hashMs, builds, buildMs, cache.size());
 	if (entry.model == nullptr || entry.model->tooCurved)
 		return;
-	if (cache.size() > 8192)	// a game would not have that many models: start over
-		cache.clear();
 	ModelSmoothDraw draw;
 	draw.model = entry.model;
 	memcpy(draw.m, ctx->xf, sizeof(draw.m));
@@ -199,7 +216,12 @@ void aot_model_smooth_init()
 				&& memcmp(&mem_b[g.drawModelB & RAM_MASK], DrawModelBSig, sizeof(DrawModelBSig)) == 0)
 		{
 			if (!aot_add_pre_hook(g.drawModelA, drawModelHook) || !aot_add_pre_hook(g.drawModelB, drawModelHook))
+			{
+				// both wrappers or none: half the models smoothed would crack against the rest
+				aot_remove_pre_hooks(drawModelHook);
 				WARN_LOG(BOOT, "Smooth models: no free hook");
+				return;
+			}
 			game = &g;
 			return;
 		}

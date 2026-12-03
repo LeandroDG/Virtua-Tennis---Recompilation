@@ -75,23 +75,34 @@ struct RawStrip
 	bool overlay = false;	// translucent or punch-through: may be a decal
 };
 
+// at most this many vertices per model (the biggest stadium models have ~10000)
+constexpr u32 MaxModelVertices = 1 << 17;
+
+// A vertex record (32 bytes) that lies inside RAM, at or after the model's start
+inline bool recordOk(u32 rec, u32 model) {
+	return (rec & 3) == 0 && rec >= model && (rec & RAM_MASK) + 32 <= RAM_SIZE;
+}
+
 // Walks the model's meshes and strips. Returns false if the data doesn't look like a model.
 bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 {
-	if ((addr & RAM_MASK) + 24 >= RAM_SIZE)
+	if ((addr & 3) != 0 || (addr & RAM_MASK) + 24 >= RAM_SIZE)
 		return false;
 	const u32 flags = rd32(addr);
 	if (flags > 1)
 		return false;
 	u32 a = addr + 24;
 	int meshes = 0;
+	u32 vertices = 0;
 	while (meshes < 256)
 	{
+		if ((a & RAM_MASK) + 0x50 >= RAM_SIZE)
+			return false;
 		const u32 pcw = rd32(a);
 		if ((pcw >> 29) != 4)	// end of the model (or a special library entry)
 			break;
 		const u32 size = rd32(a + 0x4C);
-		if (size > 0x100000 || (a & RAM_MASK) + 0x50 + size >= RAM_SIZE)
+		if (size > 0x100000 || (size & 3) != 0 || (a & RAM_MASK) + 0x50 + size >= RAM_SIZE)
 			return false;
 		u32 s = a + 0x50;
 		const u32 end = s + size;
@@ -99,9 +110,11 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 		{
 			// header bit 3: a list of separate triangles (count = triangles), each sent to the TA
 			// as its own 3-vertex strip; otherwise one strip of count vertices
+			if (s + 8 > end)
+				return false;
 			const bool triList = rd32(s) & 8;
 			const u32 count = rd32(s + 4) * (triList ? 3 : 1);
-			if (count == 0 || count > 3 * 4096)
+			if (count == 0 || count > 3 * 4096 || (vertices += count) > MaxModelVertices)
 				return false;
 			s += 8;
 			RawStrip strip;
@@ -117,14 +130,20 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 					strips->push_back(std::move(strip));
 					strip = std::move(next);
 				}
+				if (s + 8 > end)
+					return false;
 				u32 rec = s;
 				if (rd32(s) & 1)
+				{
 					s += 32;
+					if (s > end)
+						return false;
+				}
 				else
 				{
 					rec = s + 8 + rd32(s + 4);
 					s += 8;
-					if (rec >= s || !(rd32(rec) & 1))
+					if (rec >= s || !recordOk(rec, addr) || !(rd32(rec) & 1))
 						return false;
 				}
 				if (strips != nullptr)
@@ -164,36 +183,48 @@ u64 modelSmoothHash(u32 addr)
 {
 	// geometry only (strip structure, positions and normals): the game rewrites other parts of its
 	// models (mesh parameters, colours, texture coordinates) while they are in use
-	if ((addr & RAM_MASK) + 24 >= RAM_SIZE || rd32(addr) > 1)
+	// (same walk and checks as parseModel)
+	if ((addr & 3) != 0 || (addr & RAM_MASK) + 24 >= RAM_SIZE || rd32(addr) > 1)
 		return 0;
 	u64 h = 1469598103934665603ull;
 	auto mix = [&h](u32 v) { h = (h ^ v) * 1099511628211ull; };
 	u32 a = addr + 24;
 	int meshes = 0;
-	for (; meshes < 256 && (rd32(a) >> 29) == 4; meshes++)
+	u32 vertices = 0;
+	for (; meshes < 256 && (a & RAM_MASK) + 0x50 < RAM_SIZE && (rd32(a) >> 29) == 4; meshes++)
 	{
 		const u32 size = rd32(a + 0x4C);
-		if (size > 0x100000 || (a & RAM_MASK) + 0x50 + size >= RAM_SIZE)
+		if (size > 0x100000 || (size & 3) != 0 || (a & RAM_MASK) + 0x50 + size >= RAM_SIZE)
 			return 0;
 		u32 s = a + 0x50;
 		const u32 end = s + size;
 		while (s < end)
 		{
-			const u32 count = rd32(s + 4) * ((rd32(s) & 8) ? 3 : 1);
-			if (count == 0 || count > 3 * 4096)
+			if (s + 8 > end)
 				return 0;
+			const u32 count = rd32(s + 4) * ((rd32(s) & 8) ? 3 : 1);
+			if (count == 0 || count > 3 * 4096 || (vertices += count) > MaxModelVertices)
+				return 0;
+			mix(rd32(s) & 8);
 			mix(count);
 			s += 8;
 			for (u32 i = 0; i < count; i++)
 			{
+				if (s + 8 > end)
+					return 0;
 				if (rd32(s) & 1)
 				{
+					if (s + 32 > end)
+						return 0;
 					for (int k = 0; k < 6; k++)
 						mix(rd32(s + 4 * k));
 					s += 32;
 				}
 				else
 				{
+					const u32 rec = s + 8 + rd32(s + 4);
+					if (rec >= s + 8 || !recordOk(rec, addr))
+						return 0;
 					mix(rd32(s + 4));
 					s += 8;
 				}
@@ -481,11 +512,55 @@ void clusterNormals(std::vector<RawStrip>& raw, const ModelSmoothCache& cache)
 }
 }
 
+
+namespace
+{
+// VT1 draws its sleeve logos as opaque strips a little above the cloth, with the same ends and
+// middle as the cloth strip under them: they are layers like the translucent decals, and follow
+// the cloth instead of curving on their own (the cloth would bulge through them)
+constexpr float LayerEndDistance = 0.05f;
+
+void markLayers(std::vector<RawStrip>& raw)
+{
+	auto near = [](const V3& a, const V3& b, float d) {
+		const V3 e = a - b;
+		return e.dot(e) <= d * d;
+	};
+	for (size_t b = 0; b < raw.size(); b++)
+	{
+		RawStrip& top = raw[b];
+		const size_t count = top.v.size();
+		if (top.overlay || count < 3)
+			continue;
+		// (in the same vertex order, or reversed: a mirrored arm)
+		for (size_t a = 0; a < b && !top.overlay; a++)
+			for (int reversed = 0; reversed < 2 && !top.overlay; reversed++)
+			{
+				const RawStrip& base = raw[a];
+				if (base.overlay || base.v.size() != count)
+					continue;
+				auto other = [&](size_t i) -> const V3& { return base.v[reversed ? count - 1 - i : i].p; };
+				if (!near(top.v[0].p, other(0), LayerEndDistance) || !near(top.v[count / 2].p, other(count / 2), LayerEndDistance)
+						|| !near(top.v[count - 1].p, other(count - 1), LayerEndDistance))
+					continue;
+				bool close = true, apart = false;
+				for (size_t i = 0; i < count && close; i++)
+				{
+					close = near(top.v[i].p, other(i), DecalMaxDistance);
+					apart = apart || !near(top.v[i].p, other(i), LayerEndDistance);
+				}
+				top.overlay = close && apart;
+			}
+	}
+}
+}
+
 std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, const ModelSmoothCache *previous)
 {
 	std::vector<RawStrip> raw;
 	if (!parseModel(addr, &raw, nullptr))
 		return nullptr;
+	markLayers(raw);
 	const int n = level;
 	const int gridFloats = (n + 1) * (n + 2) / 2 * 3;
 
@@ -495,6 +570,37 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 	bool same = previous != nullptr && previous->level == level && previous->strips.size() == raw.size();
 	for (size_t s = 0; same && s < raw.size(); s++)
 		same = previous->strips[s].count == raw[s].v.size();
+	if (same)
+	{
+		auto cache = std::make_shared<ModelSmoothCache>(*previous);
+		clusterNormals(raw, *cache);
+		// the welding must still hold (vertices of one cluster at one position), and not most of the
+		// model may have moved; else it is another model with the same layout: built anew below
+		std::vector<V3> clusterPos(cache->clusterCount);
+		std::vector<u8> clusterSeen(cache->clusterCount, 0);
+		u32 total = 0, movedCount = 0;
+		bool sameTopology = true;
+		for (size_t s = 0; s < raw.size() && sameTopology; s++)
+			for (u32 i = 0; i < raw[s].v.size(); i++)
+			{
+				const u32 c = cache->strips[s].cluster[i];
+				const V3& p = raw[s].v[i].p;
+				if (!clusterSeen[c])
+				{
+					clusterSeen[c] = 1;
+					clusterPos[c] = p;
+				}
+				else if (memcmp(&clusterPos[c], &p, sizeof(V3)) != 0)
+				{
+					sameTopology = false;
+					break;
+				}
+				total++;
+				if (memcmp(&p, &cache->strips[s].corners[i * 3], sizeof(V3)) != 0)
+					movedCount++;
+			}
+		same = sameTopology && movedCount * 2 <= total;
+	}
 	if (same)
 	{
 		auto cache = std::make_shared<ModelSmoothCache>(*previous);
@@ -521,16 +627,27 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 				continue;
 			for (u32 k = 0; k + 2 < strip.count; k++)
 			{
-				if (strip.triGrid[k] < 0 || !(moved[k] || moved[k + 1] || moved[k + 2]))
+				if (!(moved[k] || moved[k + 1] || moved[k + 2]))
 					continue;
 				u32 i[3];
 				triCorners(k, i[0], i[1], i[2]);
 				const V3 P[3] { at(strip.corners, i[0]), at(strip.corners, i[1]), at(strip.corners, i[2]) };
+				// a triangle that became degenerate or stopped being one changes the topology
+				const V3 e1 = P[1] - P[0], e2 = P[2] - P[0];
+				const V3 cr { e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x };
+				const bool valid = cr.dot(cr) > 0.f;
+				if (valid != (strip.triGrid[k] >= 0))
+					return modelSmoothBuild(addr, level, nullptr);
+				if (!valid)
+					continue;
 				const V3 N[3] { at(strip.normals, i[0]), at(strip.normals, i[1]), at(strip.normals, i[2]) };
 				evalTriangle(P, N, strip.triSmooth[k], n, &strip.grid[strip.triGrid[k]]);
 				cache->refreshedTriangles++;
 			}
 		}
+		// (once too curved, it stays so: no flicker while a body part animates around the limit)
+		measureBulge(*cache, n);
+		cache->tooCurved = cache->tooCurved || previous->tooCurved;
 		// decals follow the surface under them (cheap: a few points)
 		for (ModelSmoothCache::Strip& strip : cache->strips)
 			if (strip.decal)
@@ -582,7 +699,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 	std::vector<std::vector<Tri>> tris(raw.size());
 	// normals at the lower and higher id, face normal, edge (lower to higher id) and the triangle's
 	// width across it
-	struct EdgeUse { const V3 *na, *nb; V3 face; V3 e; float width; };
+	struct EdgeUse { const V3 *na, *nb; V3 face; V3 e; float width; u32 strip, tri, edge; };
 	std::unordered_map<u64, std::vector<EdgeUse>> edges;
 	auto edgeKey = [](u32 a, u32 b) { return a < b ? ((u64)a << 32 | b) : ((u64)b << 32 | a); };
 	for (size_t s = 0; s < raw.size(); s++)
@@ -605,7 +722,9 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 				t.valid = t.valid && len > 0.f;
 				t.area2 = len;
 			}
-			if (t.valid)
+			// (translucent and punch-through strips are not part of the surface: decals follow it,
+			// other translucent parts stay as they are)
+			if (t.valid && !raw[s].overlay)
 				for (int e = 0; e < 3; e++)
 				{
 					const int a = e, b = (e + 1) % 3;
@@ -613,8 +732,8 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 					const V3 ev = swap ? t.v[a]->p - t.v[b]->p : t.v[b]->p - t.v[a]->p;
 					const float elen = std::sqrt(ev.dot(ev));
 					const float width = elen > 0.f ? t.area2 / elen : 0.f;
-					edges[edgeKey(t.id[a], t.id[b])].push_back(swap ? EdgeUse { &t.v[b]->n, &t.v[a]->n, t.face, ev, width }
-							: EdgeUse { &t.v[a]->n, &t.v[b]->n, t.face, ev, width });
+					edges[edgeKey(t.id[a], t.id[b])].push_back(swap ? EdgeUse { &t.v[b]->n, &t.v[a]->n, t.face, ev, width, (u32)s, k, (u32)e }
+							: EdgeUse { &t.v[a]->n, &t.v[b]->n, t.face, ev, width, (u32)s, k, (u32)e });
 				}
 			tris[s].push_back(t);
 		}
@@ -649,6 +768,8 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 	cache->flat = flat;
 	std::unordered_map<u64, bool> smooth;
 	std::unordered_map<u64, bool> open;
+	struct Partner { u32 strip, tri, edge, other; };
+	std::vector<Partner> partners;
 	for (const auto& [key, uses] : edges)
 	{
 		open[key] = uses.size() == 1 && !flat;
@@ -669,7 +790,13 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		}
 		smooth[key] = ok;
 		if (ok)
+		{
 			cache->smoothEdges++;
+			// each side remembers the strip of the other: if that strip is not replaced in a frame,
+			// the edge is drawn straight on both sides
+			partners.push_back({ uses[0].strip, uses[0].tri, uses[0].edge, uses[1].strip });
+			partners.push_back({ uses[1].strip, uses[1].tri, uses[1].edge, uses[0].strip });
+		}
 		else
 			cache->creaseEdges++;
 	}
@@ -712,6 +839,10 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 			evalTriangle(P, N, bits, n, &strip.grid[strip.triGrid.back()]);
 		}
 	}
+	for (ModelSmoothCache::Strip& strip : cache->strips)
+		strip.triPartner.assign(strip.triGrid.size() * 3, -1);
+	for (const Partner& p : partners)
+		cache->strips[p.strip].triPartner[p.tri * 3 + p.edge] = (s32)p.other;
 	measureBulge(*cache, n);
 	attachDecals(*cache, n);
 	return cache;
@@ -795,6 +926,8 @@ std::unordered_map<u64, std::vector<Candidate>> byCell;
 std::unordered_set<u64> curvedSeams;
 // per draw call and strip: replaced by the curved surface in this list (decals follow only those)
 std::vector<std::vector<u8>> smoothedStrips;
+// per draw call and strip: already matched to a TA strip of this list
+std::vector<std::vector<u8>> consumedStrips;
 u32 seamEdges, curvedCount;
 inline u64 edgeId(u32 draw, u32 strip, u32 tri, u32 e) {
 	return (u64)draw << 44 | (u64)strip << 26 | (u64)tri << 2 | e;
@@ -880,7 +1013,8 @@ void findSeams(const std::vector<ModelSmoothDraw>& draws)
 	}
 	for (const auto& [key, list] : byKey)
 	{
-		if (list.size() < 2)
+		// only where exactly two open edges meet: with more, curving some would crack against the others
+		if (list.size() != 2)
 			continue;
 		for (size_t i = 0; i < list.size(); i++)
 			for (size_t j = i + 1; j < list.size(); j++)
@@ -922,6 +1056,7 @@ u32 seamBits(u32 draw, u32 strip, u32 tri, const ModelSmoothCache::Strip& s)
 }
 }
 
+
 void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 {
 	// (cells are kept between lists to reuse their storage; start over before the map grows large,
@@ -942,15 +1077,49 @@ void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws)
 		}
 	}
 	smoothedStrips.resize(draws.size());
+	consumedStrips.resize(draws.size());
 	for (u32 d = 0; d < draws.size(); d++)
+	{
 		smoothedStrips[d].assign(draws[d].model->strips.size(), 0);
+		consumedStrips[d].assign(draws[d].model->strips.size(), 0);
+	}
 	findSeams(draws);
 }
 
-void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& draws,
-		std::vector<PolyParam>& polys, int first, int end)
+namespace
 {
-	if (draws.empty() || first >= end)
+// Curved edges of a strip triangle as drawn in this list: the model's curved edges, except those
+// whose other triangle is in a strip that is not replaced this time (it would stay straight there
+// and a crack would open), plus the seams with other body parts curved this frame
+u32 triBits(u32 draw, u32 stripIndex, u32 k, const ModelSmoothCache::Strip& s)
+{
+	u32 bits = s.triSmooth[k];
+	const std::vector<u8>& smoothed = smoothedStrips[draw];
+	for (u32 e = 0; e < 3; e++)
+		if (bits & (1 << e))
+		{
+			const s32 partner = s.triPartner[k * 3 + e];
+			if (partner >= 0 && ((u32)partner >= smoothed.size() || !smoothed[partner]))
+				bits &= ~(1u << e);
+		}
+	if (s.triOpen[k] != 0)
+		bits |= seamBits(draw, stripIndex, k, s);
+	return bits;
+}
+
+struct Match
+{
+	std::vector<PolyParam> *polys;
+	int index;
+	u32 draw, strip;
+	bool flatShaded;
+};
+}
+
+void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& draws,
+		std::vector<PolyParam> *const lists[], const int firsts[], const int ends[], int listCount)
+{
+	if (draws.empty())
 		return;
 	// VNBA_MODEL_SMOOTH_STATS=1: time and matched strips, logged every 120 calls
 	static const bool stats = getenv("VNBA_MODEL_SMOOTH_STATS") != nullptr;
@@ -958,73 +1127,94 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 	static u64 totalStrips, matchedStrips, addedVerts, applyCalls, missCount, missCorner;
 	const auto t0 = std::chrono::steady_clock::now();
 	const size_t vertsBefore = ctx.verts.size();
-	u32 matched = 0;
+
+	// Phase 1: recognise the strips of every list first, so that each triangle knows which of its
+	// neighbours will be replaced (they may be in another list)
+	static std::vector<Match> matches;
+	matches.clear();
+	for (int l = 0; l < listCount; l++)
+	{
+		std::vector<PolyParam>& polys = *lists[l];
+		for (int i = firsts[l]; i < ends[l]; i++)
+		{
+			totalStrips++;
+			const PolyParam& pp = polys[i];
+			if (pp.count < 3)
+				continue;
+			const Vertex& v0 = ctx.verts[pp.first];
+			const Candidate *found = nullptr;
+			const u64 cell = cellKey(v0.x, v0.y);
+			for (int dx = -1; dx <= 1 && found == nullptr; dx++)
+				for (int dy = -1; dy <= 1 && found == nullptr; dy++)
+				{
+					const u64 key = (u64)(u32)((s32)(cell >> 32) + dx) << 32 | (u32)((s32)(u32)cell + dy);
+					auto it = byCell.find(key);
+					if (it == byCell.end() || it->second.empty())
+						continue;
+					for (const Candidate& cand : it->second)
+					{
+						const ModelSmoothCache::Strip& s = draws[cand.draw].model->strips[cand.strip];
+						if (s.count != pp.count || consumedStrips[cand.draw][cand.strip])
+						{
+							missCount++;
+							continue;
+						}
+						// every vertex: strips may share their ends, and VT1 draws its sleeve logos as
+						// strips with the same ends and middle as the cloth under them
+						const float *c = s.corners.data();
+						const float *m = draws[cand.draw].m;
+						bool same = true;
+						for (u32 v = 0; v < s.count && same; v++)
+							same = close(ctx.verts[pp.first + v], project(m, c[3 * v], c[3 * v + 1], c[3 * v + 2]));
+						if (same)
+						{
+							found = &cand;
+							break;
+						}
+						missCorner++;
+					}
+				}
+			if (found == nullptr)
+				continue;
+			consumedStrips[found->draw][found->strip] = 1;
+			const ModelSmoothCache::Strip& s = draws[found->draw].model->strips[found->strip];
+			// other translucent parts (a water bottle around its label...) stay as they are: curving
+			// them makes them cut through what they wrap
+			if (s.translucent && !s.decal)
+				continue;
+			// flat-shaded strips are hard-surface scenery meant to look faceted (the planters along the
+			// VT1 courts): left as they are, unless they are decals on a curved surface
+			const bool flatShaded = !pp.pcw.Gouraud;
+			if (flatShaded && !s.decal)
+				continue;
+			matches.push_back({ &polys, i, found->draw, found->strip, flatShaded });
+			smoothedStrips[found->draw][found->strip] = 1;
+		}
+	}
+
+	// Phase 2: replace them
 	std::vector<Vertex> grid;
 	std::vector<Vertex> out;
-	std::vector<float> seamGrid;
-	std::vector<float> seamDecal;
-	for (int i = first; i < end; i++)
+	std::vector<float> triGrid;
+	std::vector<float> decalGrid;
+	for (const Match& match : matches)
 	{
-		PolyParam& pp = polys[i];
-		if (pp.count < 3)
-			continue;
-		// flat-shaded strips are hard-surface scenery meant to look faceted (the planters along the
-		// VT1 courts): left as they are, unless they are decals on a curved surface
-		const bool flatShadedStrip = !pp.pcw.Gouraud;
-		const Vertex v0 = ctx.verts[pp.first];
-		const Vertex vl = ctx.verts[pp.first + pp.count - 1];
-		const Candidate *found = nullptr;
-		const u64 cell = cellKey(v0.x, v0.y);
-		for (int dx = -1; dx <= 1 && found == nullptr; dx++)
-			for (int dy = -1; dy <= 1 && found == nullptr; dy++)
-			{
-				const u64 key = (u64)(u32)((s32)(cell >> 32) + dx) << 32 | (u32)((s32)(u32)cell + dy);
-				auto it = byCell.find(key);
-				if (it == byCell.end() || it->second.empty())
-					continue;
-				for (const Candidate& cand : it->second)
-				{
-					const ModelSmoothCache::Strip& s = draws[cand.draw].model->strips[cand.strip];
-					if (s.count != pp.count)
-					{
-						missCount++;
-						continue;
-					}
-					const float *c = s.corners.data();
-					const float *cl = c + 3 * (s.count - 1);
-					if (close(v0, project(draws[cand.draw].m, c[0], c[1], c[2]))
-							&& close(vl, project(draws[cand.draw].m, cl[0], cl[1], cl[2])))
-					{
-						found = &cand;
-						break;
-					}
-					missCorner++;
-				}
-			}
-		if (found == nullptr)
-			continue;
-		const ModelSmoothCache& model = *draws[found->draw].model;
-		const ModelSmoothCache::Strip& s = model.strips[found->strip];
-		// other translucent parts (a water bottle around its label...) stay as they are: curving
-		// them makes them cut through what they wrap
-		if (s.translucent && !s.decal)
-			continue;
-		if (flatShadedStrip && !s.decal)
-			continue;
-		const float *m = draws[found->draw].m;
+		PolyParam& pp = (*match.polys)[match.index];
+		const ModelSmoothDraw& dr = draws[match.draw];
+		const ModelSmoothCache& model = *dr.model;
+		const ModelSmoothCache::Strip& s = model.strips[match.strip];
+		const float *m = dr.m;
 		const int n = model.level;
-		const ModelSmoothDraw& dr = draws[found->draw];
+		const int gridSize = (n + 1) * (n + 2) / 2;
 		const bool relightOn = dr.lit;
 		const V3 lightDir { dr.light[0], dr.light[1], dr.light[2] };
 		auto intensity = [&](const V3& nrm) { return std::min(1.f, dr.ambient + std::max(0.f, nrm.dot(lightDir))); };
-		// a decal on a triangle whose seam is curved this frame follows that curve too
-		// a decal follows the surface under it, as that surface is drawn this frame: curved where
-		// its strip was smoothed (with this frame's curved seams), flat where it was left alone
-		const float *decalGrid = nullptr;
+		// a decal follows the surface under it, as that surface is drawn this time: curved where its
+		// strip is replaced (with this frame's curved seams), flat where it is left alone
 		if (s.decal)
 		{
-			const std::vector<u8>& smoothed = smoothedStrips[found->draw];
-			seamDecal.assign(s.grid.size(), 0.f);
+			const std::vector<u8>& smoothed = smoothedStrips[match.draw];
+			decalGrid.assign(s.grid.size(), 0.f);
 			size_t a = 0;
 			for (u32 k = 0; k + 2 < s.count; k++)
 			{
@@ -1033,7 +1223,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 				u32 i0, i1, i2;
 				triCorners(k, i0, i1, i2);
 				const V3 A = at(s.corners, i0), B = at(s.corners, i1), C = at(s.corners, i2);
-				float *o = &seamDecal[s.triGrid[k]];
+				float *o = &decalGrid[s.triGrid[k]];
 				for (int r = 0; r <= n; r++)
 					for (int c = 0; c <= n - r; c++, a++)
 					{
@@ -1047,37 +1237,35 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 							triCorners(att.tri, bi[0], bi[1], bi[2]);
 							const V3 P[3] { at(base.corners, bi[0]), at(base.corners, bi[1]), at(base.corners, bi[2]) };
 							const V3 N[3] { at(base.normals, bi[0]), at(base.normals, bi[1]), at(base.normals, bi[2]) };
-							const u32 bits = base.triSmooth[att.tri] | (base.triOpen[att.tri] ? seamBits(found->draw, att.strip, att.tri, base) : 0);
-							q = q + PnPatch(P, N, bits).offset(att.u, att.v, att.w);
+							q = q + PnPatch(P, N, triBits(match.draw, att.strip, att.tri, base)).offset(att.u, att.v, att.w);
 						}
 						*o++ = q.x; *o++ = q.y; *o++ = q.z;
 					}
 			}
-			decalGrid = seamDecal.data();
 		}
-		const int gridSize = (n + 1) * (n + 2) / 2;
 		out.clear();
 		for (u32 k = 0; k + 2 < s.count; k++)
 		{
 			if (s.triGrid[k] < 0)
 				continue;
-			const float *g = decalGrid != nullptr ? decalGrid + s.triGrid[k] : &s.grid[s.triGrid[k]];
-			if (s.triOpen[k] != 0 && !curvedSeams.empty())
+			const float *g;
+			if (s.decal)
+				g = &decalGrid[s.triGrid[k]];
+			else
 			{
-				u32 curved = 0;
-				for (u32 e = 0; e < 3; e++)
-					if ((s.triOpen[k] & (1 << e)) && curvedSeams.count(edgeId(found->draw, found->strip, k, e)))
-						curved |= 1 << e;
-				if (curved != 0)
+				const u32 bits = triBits(match.draw, match.strip, k, s);
+				if (bits == s.triSmooth[k])
+					g = &s.grid[s.triGrid[k]];
+				else
 				{
-					// a seam with another body part with the same normals: curved there
+					// a neighbour left alone, or a curved seam: this triangle's own curve
 					u32 c[3];
 					triCorners(k, c[0], c[1], c[2]);
 					const V3 P[3] { at(s.corners, c[0]), at(s.corners, c[1]), at(s.corners, c[2]) };
 					const V3 N[3] { at(s.normals, c[0]), at(s.normals, c[1]), at(s.normals, c[2]) };
-					seamGrid.resize(gridSize * 3);
-					evalTriangle(P, N, s.triSmooth[k] | curved, n, seamGrid.data());
-					g = seamGrid.data();
+					triGrid.resize(gridSize * 3);
+					evalTriangle(P, N, bits, n, triGrid.data());
+					g = triGrid.data();
 				}
 			}
 			u32 i0, i1, i2;
@@ -1087,7 +1275,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			const Vertex& C = ctx.verts[pp.first + i2];
 			const Vertex& last = ctx.verts[pp.first + k + 2];	// gives a flat-shaded triangle its colour
 			// relighting: the game's intensity at the corners, from their normals
-			const bool doLight = relightOn && !s.translucent && !s.decal;
+			const bool doLight = relightOn && !s.overlay;
 			V3 NA {}, NB {}, NC {};
 			float IA = 1.f, IB = 1.f, IC = 1.f;
 			if (doLight)
@@ -1109,7 +1297,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 						break;
 					}
 					grid[gi] = lerp3(A, B, C, u, v, w);
-					if (flatShadedStrip)
+					if (match.flatShaded)
 					{
 						memcpy(grid[gi].col, last.col, 4);
 						memcpy(grid[gi].spc, last.spc, 4);
@@ -1143,26 +1331,30 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		}
 		if (out.empty())
 			continue;
+		// the curved surface may come nearer than the original vertices (see update_fz)
+		for (const Vertex& v : out)
+		{
+			s32 zi, zmax;
+			memcpy(&zi, &v.z, 4);
+			memcpy(&zmax, &ctx.fZ_max, 4);
+			if (zmax < zi && zi < 0x49800000)
+				ctx.fZ_max = v.z;
+		}
 		pp.first = (u32)ctx.verts.size();
 		pp.count = (u32)out.size();
 		ctx.verts.insert(ctx.verts.end(), out.begin(), out.end());
-		matched++;
-		if (!s.overlay)
-			smoothedStrips[found->draw][found->strip] = 1;
+		matchedStrips++;
 	}
 	if (stats)
 	{
 		totalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-		totalStrips += end - first;
-		matchedStrips += matched;
 		addedVerts += ctx.verts.size() - vertsBefore;
 		if (++applyCalls % 120 == 0)
 		{
-			NOTICE_LOG(RENDERER, "Smooth models: %.3f ms per call, strips %.0f, matched %.0f, verts added %.0f, draws %zu, misses: count %.0f corner %.0f, seams %u curved %u",
+			NOTICE_LOG(RENDERER, "Smooth models: %.3f ms per pass, strips %.0f, matched %.0f, verts added %.0f, draws %zu, misses: count %.0f corner %.0f, seams %u curved %u",
 					totalMs / 120, totalStrips / 120.0, matchedStrips / 120.0, addedVerts / 120.0, draws.size(), missCount / 120.0, missCorner / 120.0, seamEdges, curvedCount);
-			missCount = missCorner = 0;
 			totalMs = 0;
-			totalStrips = matchedStrips = addedVerts = 0;
+			totalStrips = matchedStrips = addedVerts = missCount = missCorner = 0;
 		}
 	}
 }

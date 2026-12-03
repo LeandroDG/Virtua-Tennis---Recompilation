@@ -1388,9 +1388,10 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 	// after the ball rounding, which moves the ball's strips: the model pass then leaves them alone
 	if (!modelDraws.empty())
 	{
-		modelSmoothApply(ctx, modelDraws, ctx.global_param_op, previousPass.op_count, pass.op_count);
-		modelSmoothApply(ctx, modelDraws, ctx.global_param_pt, previousPass.pt_count, pass.pt_count);
-		modelSmoothApply(ctx, modelDraws, ctx.global_param_tr, previousPass.tr_count, pass.tr_count);
+		std::vector<PolyParam> *const lists[] { &ctx.global_param_op, &ctx.global_param_pt, &ctx.global_param_tr };
+		const int firsts[] { (int)previousPass.op_count, (int)previousPass.pt_count, (int)previousPass.tr_count };
+		const int ends[] { (int)pass.op_count, (int)pass.pt_count, (int)pass.tr_count };
+		modelSmoothApply(ctx, modelDraws, lists, firsts, ends, 3);
 	}
 
 	if (config::RenderResolution > 480 && !config::EmulateFramebuffer && config::FixUpscaleBleedingEdge)

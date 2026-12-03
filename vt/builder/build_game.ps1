@@ -113,6 +113,7 @@ foreach ($c in @(@('python'), @('py', '-3'))) {
 	try { & $c[0] @($c | Select-Object -Skip 1) -c 'import torch, spandrel' 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $py = $c; break } } catch {}
 }
 if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and (Test-Path $model) -and $py) {
+	$anyOk = $false
 	foreach ($id in $games) {
 		$romZip = if (Test-Path (Join-Path $root "roms\$id.zip")) { Join-Path $root "roms\$id.zip" } else { Join-Path $root "$id.zip" }
 		Say "Generando texturas HD de $id (GPU: ~20 min, CPU: varias horas)..." "Building HD textures for $id (GPU: ~20 min, CPU: several hours)..."
@@ -120,9 +121,29 @@ if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and (Test-Path $model) -a
 		if (Test-Path $faceModel) { $pyArgs += @('--face-model', $faceModel) }
 		$ok = $false
 		try { & $py[0] @(@($py | Select-Object -Skip 1) + $pyArgs); $ok = ($LASTEXITCODE -eq 0) } catch { Write-Host "   $_" -ForegroundColor Yellow }
+		if ($ok) { $anyOk = $true }
 		if (-not $ok) { Write-Host "   Texturas HD de ${id}: fallaron, el juego funciona igual. / HD textures for ${id}: failed, the game works anyway." -ForegroundColor Yellow }
 	}
-	Write-Host "   Activa 'Custom Textures' en Video (F10 las alterna). / Turn on 'Custom Textures' in Video settings (F10 toggles them)." -ForegroundColor DarkCyan
+	if ($anyOk) {
+		# turn on Custom Textures in emu.cfg (next to the exe; [config] section), preload stays as it is
+		$cfg = Join-Path $root 'emu.cfg'
+		$lines = if (Test-Path $cfg) { [IO.File]::ReadAllLines($cfg) } else { @() }
+		$out = New-Object System.Collections.Generic.List[string]
+		$sec = ''; $done = $false
+		foreach ($l in $lines) {
+			if ($l -match '^\[') {
+				if ($sec -eq 'config' -and -not $done) { $out.Add('rend.CustomTextures = yes'); $done = $true }
+				$sec = if ($l.Trim() -eq '[config]') { 'config' } else { '' }
+			} elseif ($sec -eq 'config' -and $l -match '^\s*rend\.CustomTextures\s*=') {
+				if (-not $done) { $out.Add('rend.CustomTextures = yes'); $done = $true }
+				continue
+			}
+			$out.Add($l)
+		}
+		if (-not $done) { if ($sec -ne 'config') { $out.Add('[config]') }; $out.Add('rend.CustomTextures = yes') }
+		[IO.File]::WriteAllLines($cfg, $out, (New-Object System.Text.UTF8Encoding $false))
+		Write-Host "   Texturas HD activadas (F10 las alterna). / HD textures turned on (F10 toggles them)." -ForegroundColor DarkCyan
+	}
 } elseif (Test-Path $texTools) {
 	Write-Host ""
 	Write-Host "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder\models y Python 3 con torch y spandrel (ver builder\textures\README.md)." -ForegroundColor DarkGray

@@ -331,3 +331,13 @@ game's painted blobs); the crowd is relit without shadows; reflections only see 
   sampled with a shadow ray), and an emissive material's hit brings its own colour as light (the
   neon rail tints players, boards and boxes green). Differences: colour bleeding (a red shirt on
   the chin, the green floor on legs and boards), glow from emissive things, shadowed bounce.
+
+### Close-ups without the court's frame, haze near the source (2026-12-03)
+
+- When the stage's lights cannot be placed (no court frame: the attract's player profiles, some
+  close-ups), relight falls back to the game's light as the sun, with our shadows. Before, only
+  the sky (~15%) was left and those shots went nearly black.
+- The haze ignores the air within ~40-160 units of each light (its housing): next to a near
+  tower it only washed the floor out. Tokyo's cone stays at 42 degrees: a narrower one left
+  in-bounds floor dark, which read as a missing light. Tokyo's sky level is 0.05 and its haze
+  density 0.0004.

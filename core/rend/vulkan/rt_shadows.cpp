@@ -501,7 +501,9 @@ vec3 hazeAlong(vec3 dir, float tEnd, float jitter, out float Tr)
 				continue;
 			float ct = dot(dir, Lk);
 			float phase = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * ct, 1.5);
-			Ex += Ik * (cone * phase * lightAtt(k, d2));
+			// (none right next to the source either: the light's own housing, not a milky wash over
+			// the floor below a near tower)
+			Ex += Ik * (cone * phase * lightAtt(k, d2) * smoothstep(1600.0, 25600.0, d2));
 		}
 		// (none in the first metres: a veil right at the lens, a glare blob next to a near tower)
 		sum += Ex * (exp(-sigma * t) * smoothstep(30.0, 150.0, t));
@@ -2970,7 +2972,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		stageLightsRaw = glm::mix(sum / (float)count, best, std::clamp(calibMax, 0.f, 1.f));
 	}
 	// (scaled so that the stage's lights bring the rest of the court's light)
-	const bool sunLights = stage == nullptr || stage->sun == RtStageDef::Game;
+	// (and when the stage's lights could not be placed: a close-up without the court's frame, e.g.
+	// the attract's player profiles, keeps the game's light instead of the sky alone)
+	const bool sunLights = stage == nullptr || stage->sun == RtStageDef::Game || calibLights.empty();
 	{
 		const float rest = std::max(target - skyLevel * target, 0.f);
 		const float scale = stageLightsRaw > 1e-12f && !sunLights ? rest / stageLightsRaw : 0.f;

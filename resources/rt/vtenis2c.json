@@ -611,7 +611,7 @@
 					0.32,
 					0.55
 				],
-				"skyLevel": 0.025,
+				"skyLevel": 0.05,
 				"exposure": 1.0,
 				"lineScale": 1.5,
 				"farFade": [
@@ -627,7 +627,7 @@
 				],
 				"fog": {
 					"comment": "a little haze: the towers' light in the air (halos looking towards them, a veil over the far side)",
-					"density": 0.0006,
+					"density": 0.0004,
 					"scatter": 6,
 					"g": 0.35,
 					"maxDistance": 1500

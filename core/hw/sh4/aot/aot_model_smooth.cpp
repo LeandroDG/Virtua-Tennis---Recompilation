@@ -118,7 +118,11 @@ void drawModelHook(u32 pc, Sh4Context *ctx)
 	if (entry.hash != hash)
 	{
 		entry.hash = hash;
+		const bool fresh = entry.model == nullptr;
 		entry.model = modelSmoothBuild(model, level, entry.model.get());
+		if (stats && fresh && entry.model != nullptr)
+			NOTICE_LOG(BOOT, "Smooth models: built %08x pr %08x level %d bulge %.3f thickness %.3f ratio %.3f", model, ctx->pr, level,
+					entry.model->bulge, entry.model->thickness, entry.model->thickness > 0.f ? entry.model->bulge / entry.model->thickness : 0.f);
 		builds++;
 		buildMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
 	}
@@ -127,7 +131,7 @@ void drawModelHook(u32 pc, Sh4Context *ctx)
 	if (stats && calls % 5000 == 0)
 		NOTICE_LOG(BOOT, "Smooth models: %u calls, hash %.3f ms total, %u builds %.2f ms total, %zu cached",
 				calls, hashMs, builds, buildMs, cache.size());
-	if (entry.model == nullptr)
+	if (entry.model == nullptr || entry.model->tooCurved)
 		return;
 	if (cache.size() > 8192)	// a game would not have that many models: start over
 		cache.clear();

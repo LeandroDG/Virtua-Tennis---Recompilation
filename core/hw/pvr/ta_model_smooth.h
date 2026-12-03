@@ -53,6 +53,9 @@ struct ModelSmoothCache
 	u32 decalStrips = 0;
 	u32 clusterCount = 0;
 	bool flat = false;			// all coplanar: left flat
+	float bulge = 0.f;			// largest distance of the curved surface from the flat triangles
+	float thickness = 0.f;		// smallest side of the bounding box
+	bool tooCurved = false;		// curves too much for its thickness: drawn as it is
 };
 
 // One draw call of a model: the model and the game's matrix (XMTRX: model space to (w, x*w, y*w))

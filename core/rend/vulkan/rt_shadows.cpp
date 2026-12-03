@@ -1282,7 +1282,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				vk::DependencyFlags(), readBarrier, nullptr, nullptr);
 	} catch (const vk::SystemError& e) {
 		WARN_LOG(RENDERER, "RT acceleration structure build failed: %s", e.what());
-		failed = true;
+		// (commands using some of them may have been recorded: released when the frame is done)
+		flightManager->addToFlight(res.release());
 		return;
 	}
 
@@ -1294,7 +1295,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		createShadowImages(lowW, lowH);
 	} catch (const vk::SystemError& e) {
 		WARN_LOG(RENDERER, "RT image creation failed: %s", e.what());
-		failed = true;
+		// (the acceleration structure builds are recorded)
+		flightManager->addToFlight(res.release());
 		return;
 	}
 
@@ -1408,4 +1410,5 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	cmdBuffer.endRenderPass();
 
 	flightManager->addToFlight(res.release());
+	aot_rt_drawn();
 }

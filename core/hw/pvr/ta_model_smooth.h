@@ -64,6 +64,11 @@ struct ModelSmoothDraw
 	std::shared_ptr<const ModelSmoothCache> model;
 	float m[16];
 	u32 addr = 0;	// guest address of the model (debugging)
+	// The game's vertex lighting, intensity = min(1, ambient + max(0, n.light)): new vertices are
+	// lit with their curved normals. light: unit vector in model space.
+	bool lit = false;
+	float light[3] {};
+	float ambient = 1.f;
 };
 
 // Builds the cache of the NAOMI library model at guest address addr, nullptr if not a supported model.

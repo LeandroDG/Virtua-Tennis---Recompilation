@@ -37,15 +37,19 @@
 namespace
 {
 // The library's two draw-model wrappers (r4 = model, XMTRX = matrix), same code in both games
+// and the light vector of its light block (view space: x right, y up, z towards the viewer;
+// ambient level at -8, 1 = no directional light)
 struct GameAddresses
 {
 	const char *game;
 	u32 drawModelA, drawModelB;
+	u32 lightDir;
 };
 constexpr GameAddresses Games[] {
-	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30 },
-	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0 },
+	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700 },
+	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338 },
 };
+const GameAddresses *game;
 constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60, 0x22, 0x4F, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
 		0x01, 0x88, 0xE6, 0x53, 0x0B, 0x43, 0xE8, 0x5E, 0x0B, 0x4E, 0x01, 0xE4, 0x26, 0x4F, 0x0B, 0x00 };
 constexpr u8 DrawModelBSig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x22, 0x4F, 0x03, 0x6E, 0x42, 0x60, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
@@ -56,6 +60,7 @@ constexpr int MaxLevel = 5;
 constexpr float PixelsPerLevel = 50.f;
 
 int fixedLevel = -1;	// VNBA_MODEL_SMOOTH
+bool relight;	// VNBA_MODEL_SMOOTH_RELIGHT=1: experimental
 
 struct CacheEntry
 {
@@ -139,6 +144,39 @@ void drawModelHook(u32 pc, Sh4Context *ctx)
 	draw.model = entry.model;
 	memcpy(draw.m, ctx->xf, sizeof(draw.m));
 	draw.addr = model;
+	if (relight && game != nullptr)
+	{
+		// light in the renderer's view space (x right, y down, depth forward), then into model space
+		// with the model's rotation (the rows of XMTRX without the projection)
+		const float lv[3] { guestFloat(game->lightDir), -guestFloat(game->lightDir + 4), -guestFloat(game->lightDir + 8) };
+		const float ambient = guestFloat(game->lightDir - 8);
+		const float *m = draw.m;
+		const float r0[3] { m[0], m[4], m[8] }, r1[3] { m[1], m[5], m[9] }, r2[3] { m[2], m[6], m[10] };
+		const float n0 = r0[0] * r0[0] + r0[1] * r0[1] + r0[2] * r0[2];
+		if (n0 > 0.f && ambient >= 0.f && ambient < 0.999f)
+		{
+			const float kx = (r1[0] * r0[0] + r1[1] * r0[1] + r1[2] * r0[2]) / n0;
+			const float ky = (r2[0] * r0[0] + r2[1] * r0[1] + r2[2] * r0[2]) / n0;
+			float X[3], Y[3], Z[3];
+			for (int i = 0; i < 3; i++)
+			{
+				X[i] = r1[i] - kx * r0[i];
+				Y[i] = r2[i] - ky * r0[i];
+				Z[i] = r0[i];
+			}
+			auto unit = [](float *v) {
+				const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+				for (int i = 0; i < 3; i++)
+					v[i] = l > 0.f ? v[i] / l : 0.f;
+			};
+			unit(X); unit(Y); unit(Z);
+			for (int i = 0; i < 3; i++)
+				draw.light[i] = X[i] * lv[0] + Y[i] * lv[1] + Z[i] * lv[2];
+			unit(draw.light);
+			draw.ambient = ambient;
+			draw.lit = true;
+		}
+	}
 	ta_ctx->rend.modelDraws.push_back(std::move(draw));
 }
 }
@@ -148,6 +186,8 @@ void aot_model_smooth_init()
 	const char *env = getenv("VNBA_MODEL_SMOOTH");
 	fixedLevel = env != nullptr ? std::clamp(atoi(env), 0, 6) : -1;
 	stats = getenv("VNBA_MODEL_SMOOTH_STATS") != nullptr;
+	relight = getenv("VNBA_MODEL_SMOOTH_RELIGHT") != nullptr && atoi(getenv("VNBA_MODEL_SMOOTH_RELIGHT")) != 0;
+	game = nullptr;
 	cache.clear();
 	aot_remove_pre_hooks(drawModelHook);
 	if (fixedLevel == 0)
@@ -160,6 +200,7 @@ void aot_model_smooth_init()
 		{
 			if (!aot_add_pre_hook(g.drawModelA, drawModelHook) || !aot_add_pre_hook(g.drawModelB, drawModelHook))
 				WARN_LOG(BOOT, "Smooth models: no free hook");
+			game = &g;
 			return;
 		}
 }

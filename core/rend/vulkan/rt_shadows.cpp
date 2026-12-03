@@ -634,13 +634,13 @@ void main()
 	const vec3 Ls = normalize(pc.light.xyz);
 	const float amb = pc.misc.z;
 	const float eGame = clamp(min(1.0, amb + max(0.0, dot(nr, Ls))), max(amb, 0.25), 1.0);
-	float sunVis = 1.0, floodShare = 0.0, floodLight = 0.0;
+	float sunVis = 1.0, floodShare = 0.0, floodLight = 0.0, floodFull = 0.0;
 	vec3 eIndirect = vec3(amb);
 	if (mode >= 1)
 	{
 		mul = vec3(1.0);
 		netStrength = 0.0;
-		const float rw = max(horizontal, upright);
+		const float rw = max(horizontal, min(upright / max(h1.w, 1e-3), 1.0));
 		// the game's sun: its shadow (the net traced here, not by pass 2)
 		float ndlS = dot(nr, Ls);
 		if (ndlS > 0.02 && rw > 0.0)
@@ -671,6 +671,7 @@ void main()
 					min(mix(15.0, pc.misc.w, horizontal), dist), int(lights[k].d.z), rot + float(k) * 1.618, true, footprint);
 			blocked = max(blocked, under * horizontal);
 			floodLight += share * g * (1.0 - blocked);
+			floodFull += share * g;
 		}
 	}
 	else
@@ -706,25 +707,27 @@ void main()
 				continue;
 			if (mode == 2)
 			{
-				// path traced: the light this ray brings (a miss: the sky, the game's ambient level;
-				// a hit: its albedo, from the screen when visible, times its direct light with one
-				// shadow ray towards the game's light). Cosine-weighted: the estimate is the mean.
+				// path traced: what this ray's light differs from the game's ambient (a constant that
+				// already includes the surroundings): a miss is the sky, no difference; a hit brings its
+				// albedo (from the screen when visible) times its direct light (one shadow ray to the
+				// game's light, further bounces folded in), faded out with distance like the AO
 				vec3 nh;
-				float th = traceHit(aoOrigin, dir, 0.2, 200.0, nh);
+				float th = traceHit(aoOrigin, dir, 0.2, bounceRadius, nh);
 				if (th < 0.0)
-				{
-					indirect += vec3(amb);
 					continue;
-				}
 				vec3 X = aoOrigin + dir * th;
-				float eGameH = clamp(min(1.0, amb + max(0.0, dot(nh, Ls))), max(amb, 0.25), 1.0);
+				if (horizontal > 0.0 && dot(X - P, n) <= minHitHeight)
+					continue;	// the court's own layers
+				float wHit = 1.0 - smoothstep(0.35, 1.0, th / bounceRadius);
+				float ndlH = dot(nh, Ls);
+				float eRawH = min(1.0, amb + max(0.0, ndlH));
+				float eGameH = max(eRawH, max(amb, 0.25));
+				float visH = ndlH > 0.0 ? visibility(X + nh * 0.3, Ls, 0.2, pc.misc.w, false, 1.0) : 0.0;
+				float eH = min(1.0, amb + max(ndlH, 0.0) * visH) + (eGameH - eRawH);
 				vec3 hitColor;
 				vec3 albedoH = colorAt(X, hitColor) ? min(hitColor / eGameH, vec3(0.9)) : vec3(0.35);
-				float ndlH = dot(nh, Ls);
-				float visH = ndlH > 0.0 ? visibility(X + nh * 0.3, Ls, 0.2, pc.misc.w, false, 1.0) : 0.0;
-				// further bounces folded in (the light the hit gets from its own surroundings:
-				// 1 / (1 - 0.6 albedo)); fireflies clamped before the accumulation
-				indirect += min(albedoH * (amb + max(ndlH, 0.0) * visH) / (1.0 - 0.6 * albedoH), vec3(1.5));
+				vec3 Lh = albedoH * eH / (1.0 - 0.6 * albedoH);
+				indirect += wHit * (min(Lh, vec3(1.5)) - vec3(amb));
 				continue;
 			}
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
@@ -736,13 +739,18 @@ void main()
 				occlusion += max(1.0 - t / mix(aoRadius, 14.0, horizontal), 0.0);
 			vec3 hitColor;
 			if (pc.fx.w > 0.0 && colorAt(aoOrigin + dir * t, hitColor))
+			{
 				bounce += hitColor;
+				if (mode == 1)
+					indirect += (1.0 - smoothstep(0.35, 1.0, t / bounceRadius)) * (hitColor - vec3(amb));
+			}
 		}
 		// (weaker on players and objects: their flat triangles would show)
 		if (mode == 2)
-			eIndirect = indirect / float(RAYS / 2);
+			eIndirect = max(vec3(amb) + indirect / float(RAYS / 2), vec3(0.0));
 		else if (mode == 1)
-			eIndirect = vec3(amb * (1.0 - min(2.0 * pc.fx.z, 1.0) * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS)));
+			eIndirect = max(vec3(amb * (1.0 - min(2.0 * pc.fx.z, 1.0) * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS)))
+					+ 0.5 * indirect / float(RAYS), vec3(0.0));
 		else
 		{
 			// Occlusion takes away the sky's part of the game's light (its ambient level), all of it
@@ -775,14 +783,28 @@ void main()
 	// floodlights' shares) over E_game; the gain above 1 goes to the add layer
 	if (mode >= 1)
 	{
-		const float rw = max(horizontal, upright);
-		vec3 eSun = min(vec3(1.0), eIndirect + vec3(max(0.0, dot(nr, Ls)) * sunVis));
-		const float eGround = min(1.0, amb + max(0.0, dot(UP.xyz, Ls)));
-		vec3 e = eSun * (1.0 - floodShare) + vec3(eGround * floodLight);
-		// (gain capped at 1.6: walls facing the floodlights would wash out, the 8-bit input bands)
-		vec3 ratio = clamp(e / eGame, vec3(0.0), vec3(1.6));
-		ratio = mix(vec3(1.0), ratio, rw);
+		const float rw = max(horizontal, min(upright / max(h1.w, 1e-3), 1.0));
+		// (E_game's floor, for unlit faces, carried into E: no darkening where nothing changes)
+		const float eRaw = min(1.0, amb + max(0.0, dot(nr, Ls)));
+		vec3 eSun = min(vec3(1.0), eIndirect + vec3(max(0.0, dot(nr, Ls)) * sunVis)) + vec3(eGame - eRaw);
+		// The floodlights' part: the game's own lighting (it lit everything with them), times the
+		// fraction of their light that gets here, each tower weighted by how much it lights this
+		// surface. (Their shares were measured on the ground: as absolute light they left vertical
+		// faces, players, at about half.) Only near the court: the shares mean nothing on the stands.
+		const float aboveGround = GROUND.z > 0.0 ? dot(P, UP.xyz) - GROUND.x : 0.0;
+		float floodVis = floodFull > 1e-3 ? floodLight / floodFull : 1.0;
+		floodVis = mix(floodVis, 1.0, smoothstep(25.0, 60.0, aboveGround));
+		vec3 eLit = min(vec3(1.0), eIndirect + vec3(max(0.0, dot(nr, Ls)))) + vec3(eGame - eRaw);
+		vec3 e = eSun * (1.0 - floodShare) + eLit * floodShare * floodVis;
+		// gain: up to 0.92 on the brightest channel, none on already bright pixels (signs, neon,
+		// lit walls) nor on the far backdrop; darkening is never limited
 		vec3 colour = texelFetch(colorTex, ivec2(c), 0).rgb;
+		float cmax = max(colour.r, max(colour.g, colour.b));
+		float gainCap = clamp(0.92 / max(cmax, 1e-3), 1.0, 3.0);
+		gainCap = mix(gainCap, 1.0, smoothstep(0.55, 0.8, cmax));
+		gainCap = mix(gainCap, 1.0, smoothstep(600.0, 900.0, w));
+		vec3 ratio = clamp(e / eGame, vec3(0.0), vec3(gainCap));
+		ratio = mix(vec3(1.0), ratio, rw);
 		add += colour * max(ratio - 1.0, 0.0);
 		mul *= min(ratio, vec3(1.0));
 	}

@@ -103,6 +103,25 @@ vec3 viewAt(vec2 pix, float w)
 	return vec3((pvr - pc.proj.zw) * w / pc.proj.xy, w);
 }
 
+// Whether the neighbour at depth wn lies on the same surface as the pixel (depth w), given the
+// neighbour on the opposite side (wo, 0 if none): across a depth step (one body part in front of
+// another, an object in front of the ground) the step is much larger than on the other side.
+// A pixel whose two neighbours are both in front of it (or both behind) by similar large steps is a
+// sliver of another surface showing through a crack between two parts: none of its neighbours
+// count. (Ground under an overhanging object, a raised foot or a bench edge, also has both
+// neighbours nearer, but by very different steps: its ground neighbour still counts.)
+bool sameSurface(float wn, float w, float wo)
+{
+	if (wn == 0.0)
+		return false;
+	if (wo == 0.0)
+		return true;
+	float a = wn - w, b = wo - w;
+	if (a * b > 0.0 && min(abs(a), abs(b)) > 0.005 * w && min(abs(a), abs(b)) > 0.25 * max(abs(a), abs(b)))
+		return false;
+	return abs(a) <= 2.0 * abs(b) + 0.002 * w;
+}
+
 // The court is drawn in layers a few cm apart (court lines lie under the court surface and still
 // show on top): points of those layers are moved onto the top layer along their view ray, so that
 // they reproject to the same pixel. Returns true for points on the ground.
@@ -167,6 +186,30 @@ float traceClosest(vec3 origin, vec3 dir, float tMax)
 	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
 		return -1.0;
 	return rayQueryGetIntersectionTEXT(rq, true);
+}
+
+// How horizontal the triangle seen at P is: |dot(face normal, up)|, or -1 when the camera ray doesn't
+// land on P's surface
+float triangleUp(vec3 P)
+{
+	float dist = length(P);
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullNoOpaqueEXT, 0xFF, vec3(0.0), 0.5, P / dist, dist * 1.03 + 2.0);
+	while (rayQueryProceedEXT(rq))
+		;
+	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+		return -1.0;
+	if (abs(rayQueryGetIntersectionTEXT(rq, true) - dist) > 0.02 * dist + 0.5)
+		return -1.0;
+	int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+	vec3 v[3];
+	for (int k = 0; k < 3; k++)
+	{
+		uint i = triIdx[prim * 3 + k];
+		v[k] = vec3(vtxPos[i * 3u], vtxPos[i * 3u + 1u], vtxPos[i * 3u + 2u]);
+	}
+	vec3 fn = cross(v[1] - v[0], v[2] - v[0]);
+	return dot(fn, fn) > 1e-12 ? abs(dot(normalize(fn), UP.xyz)) : -1.0;
 }
 
 // The opaque surface seen at P: its smooth normal (facing the camera) and a shadow ray origin moved
@@ -272,11 +315,21 @@ void main()
 		// that are on it: the most horizontal of the four pairs decides.
 		vec3 xs[2] = vec3[2](wr != 0.0 ? viewAt(c + vec2(1, 0), wr) - P : dx, wl != 0.0 ? P - viewAt(c - vec2(1, 0), wl) : dx);
 		vec3 ys[2] = vec3[2](wd != 0.0 ? viewAt(c + vec2(0, 1), wd) - P : dy, wu != 0.0 ? P - viewAt(c - vec2(0, 1), wu) : dy);
+		// Only neighbours on the pixel's own surface: along the edge where one body part covers
+		// another (a collar, a knuckle), a pair with a neighbour on the part behind gave a false,
+		// up-facing normal: those edges were taken for the ground and drew thin dark lines (full
+		// strength occlusion from right next to the surface).
+		const float w0 = wAt(c);
+		bool xOk[2] = bool[2](sameSurface(wr, w0, wl), sameSurface(wl, w0, wr));
+		bool yOk[2] = bool[2](sameSurface(wd, w0, wu), sameSurface(wu, w0, wd));
+		// (none valid, e.g. a 1-pixel sliver: not horizontal; n came from the same neighbours)
 		vec3 bestN = n;
-		float bestUp = dot(n, UP.xyz);
+		float bestUp = -1.0;
 		for (int i = 0; i < 2; i++)
 			for (int j = 0; j < 2; j++)
 			{
+				if (!xOk[i] || !yOk[j])
+					continue;
 				vec3 m = normalize(cross(xs[i], ys[j]));
 				if (dot(m, P) > 0.0)
 					m = -m;
@@ -287,6 +340,14 @@ void main()
 				}
 			}
 		horizontal = smoothstep(pc.fx.x, pc.fx.y, bestUp);
+		// Off the court plane, the triangle the camera sees has the last word: where a part shows
+		// through a crack between two others (a shoulder seam) no pair of neighbours is reliable
+		if (horizontal > 0.0 && !onGround)
+		{
+			float tu = triangleUp(P);
+			if (tu >= 0.0)
+				horizontal = min(horizontal, smoothstep(pc.fx.x, pc.fx.y, tu));
+		}
 		if (horizontal > 0.0)
 			n = bestN;
 		if (onGround)
@@ -455,7 +516,8 @@ void main()
 		float bestUp = -1.0;
 		for (int i = 0; i < 2; i++)
 			for (int j = 0; j < 2; j++)
-				if ((i == 0 ? wr : wl) != 0.0 && (j == 0 ? wd : wu) != 0.0)
+				// (only neighbours on the same surface, as in pass 1)
+				if ((i == 0 ? sameSurface(wr, Pc.z, wl) : sameSurface(wl, Pc.z, wr)) && (j == 0 ? sameSurface(wd, Pc.z, wu) : sameSurface(wu, Pc.z, wd)))
 				{
 					vec3 m = normalize(cross(xs[i], ys[j]));
 					bestUp = max(bestUp, abs(dot(m, UP.xyz)));
@@ -463,6 +525,12 @@ void main()
 		horizontal = smoothstep(pc.fx.x, pc.fx.y, bestUp);
 	}
 	vec2 b = floor(c / pc.misc.x);
+	// Where pass 1 traced this very pixel (output at its resolution), its class is the one pass 1
+	// settled on, including the camera ray's check of the triangle: the neighbours alone would put
+	// a body-part seam back among the ground, its samples (correctly not ground) would all weigh 0
+	// and the seam would show one unfiltered sample
+	if (!onGround && UP.w > 0.0 && all(equal(lowToFull(b), c)))
+		horizontal = texelFetch(addTex, ivec2(b), 0).a;
 	vec3 sum = vec3(0.0);
 	float weights = 0.0;
 	// fallback: the closest sample in depth

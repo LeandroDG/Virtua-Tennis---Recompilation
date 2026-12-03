@@ -25,6 +25,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -265,6 +267,17 @@ public:
 
 	void Clear()
 	{
+		// The custom texture loader thread writes into textures with a load in progress: wait for those
+		// loads to finish before destroying them (they are short; bounded to ~2 s in case one is stuck).
+		for (int i = 0; i < 2000; i++)
+		{
+			bool pending = false;
+			for (auto& [id, texture] : cache)
+				if (texture.custom_load_in_progress > 0) { pending = true; break; }
+			if (!pending)
+				break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
 		for (auto& [id, texture] : cache)
 			texture.Delete();
 

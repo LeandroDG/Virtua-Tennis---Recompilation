@@ -246,6 +246,7 @@ void CustomTexture::terminate()
 	preloaded_textures.clear();
 	resetPreloadProgress();
 	initialized = false;
+	suspended = false;
 }
 
 u8* CustomTexture::loadTexture(u32 hash, int& width, int& height)

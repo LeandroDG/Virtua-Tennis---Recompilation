@@ -7,6 +7,7 @@ Steps (all deterministic for a given ROM, model and GPU):
   1. extract.py   ROM zip -> original textures + manifest (hash list per image)
   2. alphaprep    bleed colours under transparent pixels
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
+  3b. atlascells  font atlases re-upscaled glyph cell by glyph cell (no bleed between glyphs)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
      colorlock    coarse colour from the original, detail from the upscale (no seams between textures)
   5. flags.py     national flags redrawn by code (public-domain designs) in the same cells
@@ -44,6 +45,7 @@ def main():
     if a.model:
         run(os.path.join(HERE, 'alphaprep.py'), 'prep', orig, prep)
         run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', prep, '-o', up)
+        run(os.path.join(HERE, 'atlascells.py'), prep, orig, up, '--model', a.model)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
         run(os.path.join(HERE, 'colorlock.py'), prep, final, final)
         images = final

@@ -62,6 +62,8 @@ struct RtLightDef
 	// are scaled together, see RtLightingDef), and its spot cone towards `aim` (no aim: all around)
 	std::array<float, 3> color { 1.f, 1.f, 1.f };
 	float intensity = 1.f;
+	// per mirrored copy (index: bit 0 = the -x copy, bit 1 = the -z copy): a key and a back light
+	std::array<float, 4> intensities { 1.f, 1.f, 1.f, 1.f };
 	bool hasAim = false;
 	std::array<float, 3> aim {};
 	float inner = 30.f, outer = 45.f;	// half-angles, degrees
@@ -74,11 +76,15 @@ struct RtLightDef
 // directions, distances and cones.
 struct RtLightingDef
 {
-	std::array<float, 3> sky { 0.8f, 0.88f, 1.f };
+	std::array<float, 3> sky { 0.55f, 0.72f, 1.f };
 	float skyLevel = -1.f;		// < 0: the game's own ambient level (linear), its shade stays as dark
-	std::array<float, 3> sunColor { 1.f, 0.95f, 0.85f };
+	std::array<float, 3> sunColor { 1.f, 0.94f, 0.82f };
 	float exposure = 1.f;
 	float lineScale = 0.5f;		// glowing lines and emitters: their light in E units
+	// floodlight optics flatten their field: no more light than at this distance (0: their radius)
+	float minDistance = 0.f;
+	// the ground's colour (linear) for the light it bounces up onto players and objects (relight)
+	std::array<float, 3> groundAlbedo { 0.15f, 0.15f, 0.15f };
 	std::array<float, 2> farFade { 600.f, 900.f };	// view distances where relight fades to the game's image
 	// what the ray-traced pass can't relight (punch-through and translucent polygons: the crowd, the
 	// stands' sprites; opaque ones beyond farFade) relit per vertex instead, without shadows: their
@@ -155,6 +161,7 @@ struct RtMaterialDef
 	float roughness = 0.9f;		// GGX roughness (perceptual)
 	float specular = 0.02f;		// F0, reflectance at normal incidence
 	float reflect = 0.f;		// ray-traced mirror reflection's weight (0: none, the highlights only)
+	float reflectRoughness = -1.f;	// the reflection's own roughness (a clear coat), < 0: roughness
 	bool emissive = false;		// glows by itself (neon, screens): not relit
 };
 

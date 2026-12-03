@@ -70,7 +70,7 @@ const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8
 // h7.w = first alpha-tested caster's triangle in the net's geometry (after the net and its tape),
 // h3.w = alpha-tested casters' triangle count
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
-	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; vec4 mats[32]; };
+	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; vec4 mats[34]; };
 // the opaque polygons' index ranges (triangle slots from triPrefix; pad0: material, see mats)
 struct CasterRange { uint first; uint count; uint idxPrefix; uint triPrefix; uint flags; uint mat; uint pad1; uint pad2; };
 layout (set = 0, binding = 15, std430) readonly buffer CasterRanges { CasterRange cranges[]; };
@@ -421,6 +421,40 @@ float specGGX(vec3 n, vec3 V, vec3 L, float a, float f0)
 	return nl > 0.0 ? min(3.14159265 * D * F * G / (4.0 * nv), 3.0) : 0.0;
 }
 
+// relight: shadows on players and objects from what stands beyond 1.5 m (mats[33].w: 0 off, 1 on)
+#define VNBA_FAR_BODY mats[33].w
+
+// Relight's stage lights: inverse square, no more than at the stage's near limit (floodlight optics)
+float lightAtt(int k, float d2)
+{
+	float r = max(lights[k].d.x, mats[32].w);
+	return 1.0 / max(d2, r * r);
+}
+
+// Relight's light at a point with normal nX, unshadowed (bounces, reflections, the ground under
+// a point): the sky's hemisphere, the sun, the stage's lights
+vec3 ownLightAt(vec3 X, vec3 nX)
+{
+	vec3 E = mats[30].rgb * (0.5 + 0.5 * dot(nX, UP.xyz));
+	E += mats[31].rgb * max(dot(nX, normalize(pc.light.xyz)), 0.0);
+	for (int k = 0; k < int(h0.x); k++)
+	{
+		if ((uint(lights[k].c.w) & LIGHT_SURFACE) == 0u || lights[k].a.w != 0.0)
+			continue;
+		const vec3 Ik = lights[k].c.rgb;
+		if (Ik.r + Ik.g + Ik.b <= 0.0)
+			continue;
+		vec3 toL = lights[k].a.xyz - X;
+		float d2 = dot(toL, toL);
+		vec3 Lk = toL * inversesqrt(d2);
+		float ndl = dot(nX, Lk);
+		float cone = lights[k].b.w > -1.0 ? smoothstep(lights[k].b.w, lights[k].d.w, dot(-Lk, lights[k].b.xyz)) : 1.0;
+		if (ndl > 0.0 && cone > 0.0)
+			E += Ik * (cone * ndl * lightAtt(k, d2));
+	}
+	return E;
+}
+
 // Closest hit distance along a ray, or -1
 float traceClosest(vec3 origin, vec3 dir, float tMax)
 {
@@ -692,7 +726,7 @@ void main()
 	// surroundings; S, the radiance not multiplied by the albedo (highlights, reflections). The pixel
 	// becomes albedo x E + S, albedo = its colour / E_game (linear). See docs/RT Lighting Architecture.md.
 	vec3 E = vec3(0.0), S = vec3(0.0);
-	float rough = 0.6, f0 = 0.035, reflectW = 0.0;
+	float rough = 0.6, f0 = 0.035, reflectW = 0.0, reflRough = 0.6, gloss = 0.0;
 	bool emissive = false;
 	const vec3 V = normalize(-P);
 	const float rw = max(horizontal, min(upright / max(h1.w, 1e-3), 1.0));
@@ -707,6 +741,10 @@ void main()
 		f0 = mat0.y;
 		reflectW = mat0.z;
 		emissive = mat0.w > 0.5;
+		reflRough = clamp(mid > 0 ? mats[mid * 2 + 1].x : horizontal > 0.5 ? mats[1].x : rough, 0.03, 1.0);
+		// (highlights only on glossy surfaces: on rough ones the game's albedo already holds their
+		// look, a specular lobe there is a grey veil)
+		gloss = 1.0 - smoothstep(0.35, 0.7, rough);
 		const float a = rough * rough;
 		vec3 origin = smoothOK && horizontal == 0.0 ? smoothOrigin + ns * (0.05 + 0.0005 * w) : shadowOrigin;
 		// the sun
@@ -714,10 +752,13 @@ void main()
 		float ndlS = dot(nr, Ls);
 		if (ndlS > 0.0 && sunC.r + sunC.g + sunC.b > 0.0)
 		{
+			// (relight: shadows from anything, at any distance, on every surface)
 			float blockedS = blockedFraction(origin, Ls, mix(abs(h2.x), 0.012, horizontal), tMin, mix(15.0, pc.misc.w, horizontal), 4, rot, true, footprint);
+			if (horizontal < 1.0 && VNBA_FAR_BODY > 0.0)
+				blockedS = max(blockedS, blockedFraction(origin, Ls, 0.012, 15.0, pc.misc.w, 1, rot + 0.7, true, footprint) * VNBA_FAR_BODY);
 			sunVis = 1.0 - max(blockedS, under * horizontal);
 			E += sunC * ndlS * sunVis;
-			S += sunC * sunVis * specGGX(nr, V, Ls, a, f0);
+			S += sunC * (sunVis * gloss) * specGGX(nr, V, Ls, a, f0);
 		}
 		// the stage's lights (floodlights): inverse square, their cone, soft shadows
 		for (int k = 0; k < int(h0.x); k++)
@@ -738,13 +779,17 @@ void main()
 			if (cone <= 0.0)
 				continue;
 			const float r = lights[k].d.x;
+			// (on players and objects: their own close occluders as in the overlay, an arm or a racket
+			// on the body, and then what stands further away, one ray)
 			float blocked = blockedFraction(origin, Lk, mix(abs(h2.x), r / dist, horizontal), tMin,
 					min(mix(15.0, pc.misc.w, horizontal), dist), int(lights[k].d.z), rot + float(k) * 1.618, true, footprint);
+			if (horizontal < 1.0 && dist > 15.0 && VNBA_FAR_BODY > 0.0)
+				blocked = max(blocked, blockedFraction(origin, Lk, r / dist, 15.0, dist, 1, rot + float(k) * 0.7, true, footprint) * VNBA_FAR_BODY);
 			blocked = max(blocked, under * horizontal);
-			vec3 Ek = Ik * (cone * (1.0 - blocked) / max(dist * dist, r * r));
+			vec3 Ek = Ik * (cone * (1.0 - blocked) * lightAtt(k, dist * dist));
 			E += Ek * ndl;
 			// (the source's size widens its highlight)
-			S += Ek * specGGX(nr, V, Lk, max(a, min(r / dist, 0.5)), f0);
+			S += Ek * gloss * specGGX(nr, V, Lk, max(a, min(r / dist, 0.5)), f0);
 		}
 	}
 	else
@@ -784,20 +829,26 @@ void main()
 				// game's light; path traced: its albedo times our light there, one light sampled with a
 				// shadow ray), faded out with distance
 				vec3 nh;
-				float th = traceHit(aoOrigin, dir, 0.2, bounceRadius, nh);
+				// (path traced: what the ray finds up to 40 m, the court lighting a player from below)
+				float th = traceHit(aoOrigin, dir, 0.2, mode == 2 ? 400.0 : bounceRadius, nh);
 				vec3 X = aoOrigin + dir * th;
 				if (th < 0.0 || (horizontal > 0.0 && dot(X - P, n) <= minHitHeight))
 				{
 					skySeen += 1.0;
 					continue;
 				}
-				float wHit = 1.0 - smoothstep(0.35, 1.0, th / bounceRadius);
+				float wHit = mode == 2 ? 1.0 : 1.0 - smoothstep(0.35, 1.0, th / bounceRadius);
 				skySeen += 1.0 - wHit;
 				vec3 hitColor;
 				bool onScreen = colorAt(X, hitColor);
 				vec3 Lh;
 				if (mode == 1)
-					Lh = onScreen ? pow(hitColor, vec3(2.2)) : vec3(0.02);
+				{
+					// its albedo (from the screen) times our light there, unshadowed
+					float eGameH = clamp(min(1.0, amb + max(0.0, dot(nh, Ls))), max(amb, 0.25), 1.0);
+					vec3 albedoH = onScreen ? min(pow(hitColor / eGameH, vec3(2.2)), vec3(0.8)) : vec3(0.12);
+					Lh = albedoH * ownLightAt(X, nh);
+				}
 				else
 				{
 					float ndlH = dot(nh, Ls);
@@ -1017,7 +1068,7 @@ void main()
 			uint rseed = hashU(uint(lc.x) * 2971u + uint(lc.y) * 7193u + uint(h2.y) * 1597u + 3301u);
 			vec3 b1 = normalize(abs(nr.x) < 0.9 ? cross(nr, vec3(1, 0, 0)) : cross(nr, vec3(0, 1, 0)));
 			vec3 b2 = cross(nr, b1);
-			float a = rough * rough;
+			float a = reflRough * reflRough;
 			float u1 = rand01(rseed), u2 = rand01(rseed);
 			float cosT = sqrt((1.0 - u2) / (1.0 + (a * a - 1.0) * u2));
 			float sinT = sqrt(max(1.0 - cosT * cosT, 0.0));
@@ -1029,13 +1080,19 @@ void main()
 				vec3 ro = P + nr * mix(0.3 + 0.002 * w, 0.05 + 0.0005 * w, horizontal);
 				vec3 nh;
 				float tr = traceHit(ro, Rd, 0.3, 800.0, nh);
-				// a miss: the sky (dim); a hit off screen: a dark surrounding
-				vec3 Lr = mats[30].rgb * 0.5;
+				// a miss, a far hit, a hit off screen: the sky; a hit on screen: its colour relit by our
+				// light there (unshadowed)
+				vec3 Lr = mats[30].rgb;
 				if (tr > 0.0)
 				{
 					vec3 hc;
-					Lr = colorAt(ro + Rd * tr, hc) ? pow(hc, vec3(2.2)) : vec3(0.01);
-					Lr *= 1.0 - smoothstep(400.0, 800.0, tr);
+					vec3 X = ro + Rd * tr;
+					if (colorAt(X, hc))
+					{
+						float eGameH = clamp(min(1.0, amb + max(0.0, dot(nh, Ls))), max(amb, 0.25), 1.0);
+						vec3 Lhit = pow(hc, vec3(2.2)) * clamp(ownLightAt(X, nh) / pow(eGameH, 2.2), vec3(0.0), vec3(2.0));
+						Lr = mix(Lhit, Lr, smoothstep(400.0, 800.0, tr));
+					}
 				}
 				float F = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
 				S += reflectW * F * min(Lr, vec3(2.0));
@@ -1043,22 +1100,25 @@ void main()
 		}
 		// E_game (linear) and the ratio; emissive surfaces, unknown receivers (flat billboards) and
 		// the far backdrop keep the game's colour
-		float fade = emissive ? 0.0 : rw * (1.0 - smoothstep(mats[1].x, mats[1].y, w));
-		vec3 Rl = mix(vec3(1.0), clamp(E / pow(eGame, 2.2), vec3(0.0), vec3(3.0)), fade);
+		float fade = emissive ? 0.0 : rw * (1.0 - smoothstep(mats[33].x, mats[33].y, w));
+		vec3 Rl = mix(vec3(1.0), clamp(E * (1.0 - f0 - 0.05 * gloss) / pow(eGame, 2.2), vec3(0.0), vec3(1.8)), fade);
 		S *= fade;
 		vec3 m = pow(Rl, vec3(1.0 / 2.2));
 		// gain limited on already bright pixels (signs, lit walls: they would wash out)
 		float cmax = max(colour.r, max(colour.g, colour.b));
 		float gainCap = mix(clamp(0.95 / max(cmax, 1e-3), 1.0, 3.0), 1.0, smoothstep(0.6, 0.85, cmax));
 		m = min(m, vec3(gainCap));
-		vec3 T = pow(pow(colour, vec3(2.2)) * pow(m, vec3(2.2)) + S, vec3(1.0 / 2.2));
+		vec3 x = pow(colour, vec3(2.2)) * pow(m, vec3(2.2)) + S;
+		// (a shoulder: highlights roll off instead of clipping)
+		x = mix(x, 0.7 + 0.3 * (1.0 - exp(-(x - 0.7) / 0.3)), step(0.7, x));
+		vec3 T = pow(x, vec3(1.0 / 2.2));
 		mul *= min(m, vec3(1.0));
 		add += colour * max(m - 1.0, 0.0) + max(T - colour * m, vec3(0.0));
 		// (VNBA_RT_RELIGHTDBG: 1 = E / E_game as grey (0.5 = 1), 2 = S, 3 = material id)
-		if (mats[1].z > 0.5)
+		if (mats[33].z > 0.5)
 		{
 			mul = vec3(0.0);
-			add = mats[1].z > 3.5 ? vec3(sunVis, min(mats[31].g, 1.0), max(dot(nr, Ls), 0.0)) : mats[1].z < 1.5 ? vec3(Rl * 0.5) : mats[1].z < 2.5 ? S : vec3(fract(float(materialAt(P)) * 0.37), fract(float(materialAt(P)) * 0.61), emissive ? 1.0 : 0.0);
+			add = mats[33].z > 3.5 ? vec3(sunVis, min(mats[31].g, 1.0), max(dot(nr, Ls), 0.0)) : mats[33].z < 1.5 ? vec3(Rl * 0.5) : mats[33].z < 2.5 ? S : vec3(fract(float(materialAt(P)) * 0.37), fract(float(materialAt(P)) * 0.61), emissive ? 1.0 : 0.0);
 		}
 	}
 
@@ -2620,7 +2680,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	enum LightFlags : u32 { Baked = 1, Ground = 2, Bodies = 4, NetTraced = 8, NetFullRes = 16, Media = 32, Surface = 64 };
 	constexpr size_t MaxLights = 64, EmitColAt = 32, LightsAt = 48, EmitTrisAt = LightsAt + MaxLights * 16,
 			MatsAt = EmitTrisAt + 768 * 4;
-	std::vector<float> lightData(MatsAt + 16 * 8);
+	std::vector<float> lightData(MatsAt + 34 * 4);
 	// materials: 0 the ground's, k the stage's polygon material k - 1; (roughness, F0, reflection,
 	// emissive), (unused). Then (mats[30], mats[31]) = relight's sky light (rgb), its sun (rgb, the
 	// game's direction; w = glowing lines' scale), see RtLightingDef
@@ -2628,13 +2688,23 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		auto putMat = [&](size_t i, const RtMaterialDef& m) {
 			float *q = &lightData[MatsAt + i * 8];
 			q[0] = m.roughness; q[1] = m.specular; q[2] = m.reflect; q[3] = m.emissive ? 1.f : 0.f;
+			q[4] = m.reflectRoughness >= 0.f ? m.reflectRoughness : m.roughness;
 		};
 		putMat(0, stage != nullptr ? stage->ground : RtMaterialDef());
 		// (the ground's second vec4: relight's fade to the game's image with distance)
-		lightData[MatsAt + 4] = stage != nullptr ? stage->lighting.farFade[0] : 600.f;
-		lightData[MatsAt + 5] = stage != nullptr ? stage->lighting.farFade[1] : 900.f;
+		// mats[33]: relight's fade to the game's image with distance, debug view; mats[32]: the
+		// ground's albedo (bounce), the lights' near limit
+		lightData[MatsAt + 33 * 4] = stage != nullptr ? stage->lighting.farFade[0] : 600.f;
+		lightData[MatsAt + 33 * 4 + 1] = stage != nullptr ? stage->lighting.farFade[1] : 900.f;
+		const RtLightingDef lt = stage != nullptr ? stage->lighting : RtLightingDef();
+		lightData[MatsAt + 32 * 4] = lt.groundAlbedo[0];
+		lightData[MatsAt + 32 * 4 + 1] = lt.groundAlbedo[1];
+		lightData[MatsAt + 32 * 4 + 2] = lt.groundAlbedo[2];
+		lightData[MatsAt + 32 * 4 + 3] = lt.minDistance;
 		static const float relightDbg = getenv("VNBA_RT_RELIGHTDBG") != nullptr ? (float)atoi(getenv("VNBA_RT_RELIGHTDBG")) : 0.f;
-		lightData[MatsAt + 6] = relightDbg;
+		lightData[MatsAt + 33 * 4 + 2] = relightDbg;
+		static const float farBody = getenv("VNBA_RT_FARBODY") != nullptr ? (float)atof(getenv("VNBA_RT_FARBODY")) : 1.f;
+		lightData[MatsAt + 33 * 4 + 3] = farBody;
 		if (stage != nullptr)
 			for (size_t m = 0; m < stage->materials.size() && m < 14; m++)
 				putMat(m + 1, stage->materials[m]);
@@ -2749,7 +2819,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const float target = std::pow(eGameGround, 2.2f) * lighting.exposure;
 	const float skyLum = std::max(0.2126f * lighting.sky[0] + 0.7152f * lighting.sky[1] + 0.0722f * lighting.sky[2], 1e-3f);
 	const float skyLevel = lighting.skyLevel >= 0.f ? lighting.skyLevel
-			: std::clamp(std::pow(std::max(cam.ambient, 0.f), 2.2f) / std::max(target, 1e-3f), 0.05f, 0.6f);
+			: std::clamp(0.4f * std::pow(std::max(cam.ambient, 0.f), 2.2f) / std::max(target, 1e-3f), 0.03f, 0.5f);
 	const glm::vec3 skyLight = glm::vec3(lighting.sky[0], lighting.sky[1], lighting.sky[2]) * (skyLevel * target / skyLum);
 	float stageLightsRaw = 0.f;		// their unshadowed light on the court's centre, before scaling
 	if (stage != nullptr && courtFrame && shadows)
@@ -2764,10 +2834,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				const glm::vec3 axis = def.hasAim ? glm::normalize(worldToView(def.aim, sx, sz) - pos) : glm::vec3(0.f);
 				const float cosOuter = def.hasAim ? std::cos(glm::radians(def.outer)) : -1.f;
 				const float cosInner = def.hasAim ? std::cos(glm::radians(def.inner)) : 1.f;
-				const glm::vec3 color = glm::vec3(def.color[0], def.color[1], def.color[2]) * def.intensity;
+				const int mi = (sx < 0.f ? 1 : 0) | (sz < 0.f ? 2 : 0);
+				const glm::vec3 color = glm::vec3(def.color[0], def.color[1], def.color[2]) * (def.intensity * def.intensities[mi]);
 				// unshadowed light at the centre (normal up), for the exposure
 				const glm::vec3 toL = pos - centre;
-				const float d2 = std::max(glm::dot(toL, toL), def.radius * def.radius);
+				const float nearLimit = std::max(def.radius, lighting.minDistance);
+				const float d2 = std::max(glm::dot(toL, toL), nearLimit * nearLimit);
 				const glm::vec3 Lk = toL / std::sqrt(glm::dot(toL, toL));
 				float cone = 1.f;
 				if (def.hasAim)

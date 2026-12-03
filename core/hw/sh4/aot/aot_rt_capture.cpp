@@ -303,7 +303,7 @@ struct VertexLight { float pos[3], axis[3], cosOuter, cosInner, intensity; bool 
 std::vector<VertexLight> vertexLights;
 float vertexCentreLight = 0.f, vertexSkyLevel = 0.f, vertexFacing = 0.6f, vertexFarStart = 0.f;
 bool vertexRelight = false, vertexNeedUserClip = false;
-float vertexMaxDistance = 3000.f;
+float vertexMaxDistance = 3000.f, vertexMinDist2 = 50.f;
 
 float vertexLightAt(const float p[3], bool centre, const float up[3])
 {
@@ -311,7 +311,7 @@ float vertexLightAt(const float p[3], bool centre, const float up[3])
 	for (const VertexLight& l : vertexLights)
 	{
 		const float d[3] = { l.pos[0] - p[0], l.pos[1] - p[1], l.pos[2] - p[2] };
-		const float d2 = std::max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2], 50.f);
+		const float d2 = std::max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2], vertexMinDist2);
 		const float inv = 1.f / std::sqrt(d2);
 		float cone = 1.f;
 		if (l.spot)
@@ -344,7 +344,7 @@ void relightVertices(Vertex *v, u32 count, u32 listType, const PolyParam *pp)
 			continue;
 		const float p[3] = { (v[i].x - dropCamera.cx) * w / dropCamera.fx, (v[i].y - dropCamera.cy) * w / dropCamera.fy, w };
 		const float rl = vertexSkyLevel + (1.f - vertexSkyLevel) * vertexLightAt(p, false, nullptr) / vertexCentreLight;
-		const float m = std::pow(std::clamp(rl, 0.03f, 2.5f), 1.f / 2.2f);
+		const float m = std::pow(std::clamp(rl, 0.1f, 1.8f), 1.f / 2.2f);
 		for (int k = 0; k < 3; k++)
 			v[i].col[k] = (u8)std::min(255.f, v[i].col[k] * m + 0.5f);
 	}
@@ -536,7 +536,7 @@ void aot_rt_frame(bool rayTracing, const void *key)
 						l.cosOuter = std::cos(def.outer * 3.14159265f / 180.f);
 						l.cosInner = std::cos(def.inner * 3.14159265f / 180.f);
 					}
-					l.intensity = (0.2126f * def.color[0] + 0.7152f * def.color[1] + 0.0722f * def.color[2]) * def.intensity;
+					l.intensity = (0.2126f * def.color[0] + 0.7152f * def.color[1] + 0.0722f * def.color[2]) * def.intensity * def.intensities[m];
 					vertexLights.push_back(l);
 				}
 			vertexFacing = st.lighting.vertexFacing;
@@ -544,6 +544,7 @@ void aot_rt_frame(bool rayTracing, const void *key)
 			vertexSkyLevel = st.lighting.skyLevel >= 0.f ? st.lighting.skyLevel : 0.2f;
 			vertexFarStart = st.lighting.farFade[1];
 			vertexMaxDistance = st.lighting.vertexMaxDistance;
+			vertexMinDist2 = std::max(st.lighting.minDistance * st.lighting.minDistance, 50.f);
 			vertexNeedUserClip = scene.load()->bakedShadowsNeedUserClip;
 			vertexRelight = vertexCentreLight > 0.f;
 		}

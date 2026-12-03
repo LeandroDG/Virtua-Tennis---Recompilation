@@ -70,17 +70,27 @@
 					"mirror": "xz",
 					"baked": true,
 					"share": 0.25,
-					"radius": 7.5,
-					"shadesBodies": true
+					"radius": 4,
+					"shadesBodies": true,
+					"intensities": [
+						1.3,
+						1.3,
+						0.7,
+						0.7
+					]
 				}
-			]
+			],
+			"lighting": {
+				"skyLevel": 0.08,
+				"minDistance": 250
+			}
 		},
 		"4": {
 			"frame": "net",
 			"sun": "bodies",
 			"lights": [
 				{
-					"what": "floodlight towers, fitted to the game's four baked shadows per player (2.5 deg median error)",
+					"what": "floodlight towers, fitted to the game's four baked shadows per player (2.5 deg median error) (relight: the near towers, behind the usual camera, are the key light (players' visible side lit, shadows falling across the court), the far ones the fill: intensities per mirrored copy)",
 					"type": "point",
 					"pos": [
 						152,
@@ -90,12 +100,12 @@
 					"mirror": "xz",
 					"baked": true,
 					"share": 0.25,
-					"radius": 7.5,
+					"radius": 4,
 					"shadesBodies": true,
 					"color": [
 						1.0,
-						0.96,
-						0.88
+						0.98,
+						0.94
 					],
 					"intensity": 1.0,
 					"aim": [
@@ -103,8 +113,14 @@
 						0,
 						0
 					],
-					"inner": 22,
-					"outer": 48
+					"inner": 28,
+					"outer": 42,
+					"intensities": [
+						1.3,
+						1.3,
+						0.7,
+						0.7
+					]
 				}
 			],
 			"lines": [
@@ -551,18 +567,20 @@
 					"list": "opaque",
 					"tsp": "2008246d",
 					"tcw": "c81b0b00",
-					"roughness": 0.3,
+					"roughness": 0.42,
 					"specular": 0.04,
-					"reflect": 0.6
+					"reflect": 0.3,
+					"reflectRoughness": 0.1
 				},
 				{
 					"what": "the court lines",
 					"list": "opaque",
 					"tsp": "2009245b",
 					"tcw": "c814db00",
-					"roughness": 0.35,
+					"roughness": 0.45,
 					"specular": 0.04,
-					"reflect": 0.5
+					"reflect": 0.25,
+					"reflectRoughness": 0.12
 				},
 				{
 					"what": "the green rooftop floor around the court",
@@ -581,14 +599,20 @@
 					0.32,
 					0.55
 				],
-				"skyLevel": 0.06,
+				"skyLevel": 0.025,
 				"exposure": 1.0,
 				"lineScale": 1.5,
 				"farFade": [
 					1800,
 					2600
 				],
-				"relightVertices": true
+				"relightVertices": true,
+				"minDistance": 220,
+				"groundAlbedo": [
+					0.12,
+					0.16,
+					0.45
+				]
 			},
 			"ground": {
 				"what": "acrylic hard court and the painted rooftop floor: semi-gloss, reflects the players and lights",

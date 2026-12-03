@@ -84,6 +84,7 @@ RtMaterialDef material(const json& j)
 	m.roughness = value(j, "roughness", m.roughness);
 	m.specular = value(j, "specular", m.specular);
 	m.reflect = value(j, "reflect", m.reflect);
+	m.reflectRoughness = value(j, "reflectRoughness", m.reflectRoughness);
 	m.emissive = value(j, "emissive", false);
 	return m;
 }
@@ -102,6 +103,8 @@ RtStageDef stage(const json& j)
 		s.lighting.sunColor = vec3(g, "sunColor", s.lighting.sunColor);
 		s.lighting.exposure = value(g, "exposure", s.lighting.exposure);
 		s.lighting.lineScale = value(g, "lineScale", s.lighting.lineScale);
+		s.lighting.minDistance = value(g, "minDistance", s.lighting.minDistance);
+		s.lighting.groundAlbedo = vec3(g, "groundAlbedo", s.lighting.groundAlbedo);
 		s.lighting.relightVertices = value(g, "relightVertices", false);
 		s.lighting.vertexFacing = value(g, "vertexFacing", s.lighting.vertexFacing);
 		s.lighting.vertexMaxDistance = value(g, "vertexMaxDistance", s.lighting.vertexMaxDistance);
@@ -129,6 +132,9 @@ RtStageDef stage(const json& j)
 			d.shadesBodies = value(l, "shadesBodies", true);
 			d.color = vec3(l, "color", d.color);
 			d.intensity = value(l, "intensity", 1.f);
+			if (l.contains("intensities") && l["intensities"].is_array() && l["intensities"].size() == 4)
+				for (int k = 0; k < 4; k++)
+					d.intensities[k] = l["intensities"][k].get<float>();
 			d.hasAim = l.contains("aim");
 			d.aim = vec3(l, "aim");
 			d.inner = value(l, "inner", d.inner);

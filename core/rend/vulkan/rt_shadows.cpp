@@ -51,7 +51,8 @@ layout (set = 0, binding = 6) uniform sampler2D netTex;
 // Floodlights (night courts): info = (count, shadow rays per light, 1: they also shade players and
 // objects, light radius), pos = view-space position and w = share of the ground's light.
 // Beams in the air (from the floodlight towers the game draws): volInfo = (density, cosine of the
-// beams' inner and outer half-angles, samples per beam crossed; density 0: off), volAim.w = beam
+// beams' inner and outer half-angles, samples per beam crossed; density 0: off), volAim.xy = the air's
+// fade-in distance from the camera (start, full), volAim.w = beam
 // count, beamPos = apex (w: intensity), beamDir = axis.
 // bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength;
 // z = count of glowing triangles (area lights): emitTri[3 i .. 3 i + 2] = corners, w of the first =
@@ -238,7 +239,10 @@ vec3 beams(vec3 dir, float tEnd, float jitter)
 				// Henyey-Greenstein phase (g 0.3: a bit brighter looking into a beam), falloff with distance
 				float cosTheta = dot(dir, -Lk);
 				float phase = 0.91 / pow(1.09 - 0.6 * cosTheta, 1.5) * 0.08;
-				sum += vec3(cone * phase * beamPos[k].w / (1.0 + d * d / 160000.0) * dt);
+				// no haze right in front of the camera: a camera inside the beams (close-ups at court
+				// level) would see a flat veil over everything, the beams show against the dark further away
+				float nearFade = smoothstep(volAim.x, volAim.y, t0 + (float(j) + jitter) * dt);
+				sum += vec3(cone * phase * nearFade * beamPos[k].w / (1.0 + d * d / 160000.0) * dt);
 			}
 		}
 	}
@@ -1480,6 +1484,10 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		lightData[21] = std::cos(glm::radians(halfAngle * 0.4f));
 		lightData[22] = std::cos(glm::radians(halfAngle));
 		lightData[23] = (float)samples;
+		// the air fades in from 5 to 10 m from the camera (VNBA_RT_VOL_NEAR = the start, in units)
+		static const float volNear = getenv("VNBA_RT_VOL_NEAR") ? (float)atof(getenv("VNBA_RT_VOL_NEAR")) : 50.f;
+		lightData[24] = volNear;
+		lightData[25] = volNear * 2.f + 1.f;
 		u32 beamCount = 0;
 		for (int t = 0; t < 4; t++)
 		{

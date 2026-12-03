@@ -16,6 +16,7 @@ Steps (all deterministic for a given ROM, model and GPU):
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -45,7 +46,10 @@ def main():
     if a.model:
         run(os.path.join(HERE, 'alphaprep.py'), 'prep', orig, prep)
         run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', prep, '-o', up)
-        run(os.path.join(HERE, 'atlascells.py'), prep, orig, up, '--model', a.model)
+        static = os.path.join(work, 'sprite_tables.json')
+        if json.load(open(os.path.join(orig, 'manifest.json')))['game'] == 'vt2':
+            run(os.path.join(HERE, 'sprite_tables.py'), a.rom, os.path.join(orig, 'manifest.json'), '-o', static)
+        run(os.path.join(HERE, 'atlascells.py'), prep, orig, up, '--model', a.model, '--static', static)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
         run(os.path.join(HERE, 'colorlock.py'), prep, final, final)
         images = final

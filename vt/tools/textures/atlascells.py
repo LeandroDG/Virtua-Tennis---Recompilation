@@ -8,7 +8,8 @@ edge, which then shows as a thin line next to the neighbouring glyph (VT2 rankin
 "0"). Here every cell is upscaled on its own, padded with its own edge texels, and pasted back in place, so
 nothing crosses a cell boundary. Runs on the raw upscale, before alphaprep post / colorlock.
 
-Cell rectangles come from atlas_cells.json (see CELLS below).
+Cell rectangles: VT2 sprite tables read from the program ROM by sprite_tables.py (--static), plus
+atlas_cells.json for atlases only seen at runtime (logged UVs, VT1 fonts etc.).
 """
 import argparse
 import json
@@ -32,12 +33,19 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('prep'); ap.add_argument('orig'); ap.add_argument('final')
     ap.add_argument('--model', required=True)
+    ap.add_argument('--static', help='sprite_tables.py output: rects read from the program ROM (take precedence)')
     a = ap.parse_args()
     import upscale
     desc, model, half = upscale.load(a.model, False)
     scale = desc.scale
     n = 0
-    for key, cells in CELLS.items():
+    cells_by_image = dict(CELLS)
+    if a.static and os.path.exists(a.static):
+        for k, rs in json.load(open(a.static))['images'].items():
+            cells_by_image[k] = [[int(round(v)) for v in r] for r in rs]   # table values are float texels
+    for key, cells in cells_by_image.items():
+        # nested rectangles (a sub-sprite inside a bigger one) are covered by the outer one
+        cells = [c for c in cells if not any(o != c and o[0] <= c[0] and c[2] <= o[2] and o[1] <= c[1] and c[3] <= o[3] for o in cells)]
         p = os.path.join(a.prep, key)
         if not os.path.exists(p) or not os.path.exists(os.path.join(a.final, key)):
             continue

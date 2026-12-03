@@ -45,7 +45,10 @@ so neighbouring textures match again as they do in the original.
 Some fonts pack glyphs edge to edge and the game cuts each glyph with a point-sampled rectangle. Upscaling
 the whole atlas bled each glyph's outline across the cell edge, which showed as a thin line next to the
 neighbouring glyph (VT2 ranking money digits). `atlascells.py` upscales those atlases cell by cell, each
-cell padded with its own edge texels, using the cell rectangles the game actually uses (logged at runtime).
+cell with a 2-texel transparent margin. VT2's sprite rectangles are read from the program ROM by
+`sprite_tables.py` (quad records, {x,y,w,h} tables passed to the sprite setup routine, and one
+{x0,y0,x1,y1} table: 183 images, 1245 rectangles); atlases only seen at runtime (VT1 fonts and others)
+come from logged UVs in `atlas_cells.json`.
 
 ## Player faces
 
@@ -83,7 +86,8 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `pvrtex.py`: PVR decode, record sizes, Flycast hash
 - `alphaprep.py`: colour bleed under transparent pixels before upscaling; 1-bit alpha re-threshold after
 - `upscale.py`: spandrel super-resolution with tiling and alpha
-- `atlascells.py`: font atlases upscaled cell by cell
+- `atlascells.py`: sprite/font atlases upscaled cell by cell
+- `sprite_tables.py`: VT2 sprite rectangles read from the program ROM
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player face textures
 - `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells

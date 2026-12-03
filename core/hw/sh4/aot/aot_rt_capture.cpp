@@ -92,6 +92,9 @@ struct LatchedCamera
 };
 LatchedCamera latched[4];
 u32 latchedNext = 0;
+// the stage recognised by its polygons (RtSceneDef::stageDetect) and when it was last seen
+std::atomic<int> detectedStage { -1 };
+std::atomic<u32> detectedFrame { 0 };
 
 struct Init
 {
@@ -269,6 +272,9 @@ void updateCamera(const Sh4Context *ctx)
 		memcpy(&stage, &mem_b[sc->stageAddr & RAM_MASK], sizeof(stage));
 		live.stage = (int)stage;
 	}
+	// (a stage recognised by its polygons, seen in the last second)
+	if (sc != nullptr && !stageOff && detectedStage >= 0 && FrameCount - detectedFrame < 60)
+		live.stage = detectedStage;
 	live.valid = true;
 	liveCaptured = true;
 }
@@ -290,6 +296,59 @@ std::atomic<bool> rtDrawnOnce { false };
 std::atomic<int> rtHardware { -1 };
 void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 std::vector<std::vector<float>> paintedBeams;
+
+// Relight per vertex (RtLightingDef::relightVertices): this frame's stage lights in view space and
+// the court's light from them, for what the ray-traced pass can't relight
+struct VertexLight { float pos[3], axis[3], cosOuter, cosInner, intensity; bool spot; };
+std::vector<VertexLight> vertexLights;
+float vertexCentreLight = 0.f, vertexSkyLevel = 0.f, vertexFacing = 0.6f, vertexFarStart = 0.f;
+bool vertexRelight = false, vertexNeedUserClip = false;
+float vertexMaxDistance = 3000.f;
+
+float vertexLightAt(const float p[3], bool centre, const float up[3])
+{
+	float sum = 0.f;
+	for (const VertexLight& l : vertexLights)
+	{
+		const float d[3] = { l.pos[0] - p[0], l.pos[1] - p[1], l.pos[2] - p[2] };
+		const float d2 = std::max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2], 50.f);
+		const float inv = 1.f / std::sqrt(d2);
+		float cone = 1.f;
+		if (l.spot)
+		{
+			const float c = -(d[0] * l.axis[0] + d[1] * l.axis[1] + d[2] * l.axis[2]) * inv;
+			float t = std::clamp((c - l.cosOuter) / std::max(l.cosInner - l.cosOuter, 1e-4f), 0.f, 1.f);
+			cone = t * t * (3.f - 2.f * t);
+		}
+		const float ndl = centre ? std::max((d[0] * up[0] + d[1] * up[1] + d[2] * up[2]) * inv, 0.f) : vertexFacing;
+		sum += l.intensity * cone * ndl / d2;
+	}
+	return sum;
+}
+
+void relightVertices(Vertex *v, u32 count, u32 listType, const PolyParam *pp)
+{
+	// (not the glows: additive; nor the 2D overlays, where the 3D scene's polygons use user clipping)
+	if (listType == ListType_Translucent && pp->tsp.DstInstr == 1)
+		return;
+	if (vertexNeedUserClip && ((pp->pcw.full >> 16) & 3) != 2)
+		return;
+	for (u32 i = 0; i < count; i++)
+	{
+		if (!(v[i].z > 0.f))
+			continue;
+		const float w = 1.f / v[i].z;
+		// (the far backdrop, the city, keeps its own light; opaque ones only where the ray-traced
+		// pass doesn't reach)
+		if (w > vertexMaxDistance || (listType == ListType_Opaque && w < vertexFarStart))
+			continue;
+		const float p[3] = { (v[i].x - dropCamera.cx) * w / dropCamera.fx, (v[i].y - dropCamera.cy) * w / dropCamera.fy, w };
+		const float rl = vertexSkyLevel + (1.f - vertexSkyLevel) * vertexLightAt(p, false, nullptr) / vertexCentreLight;
+		const float m = std::pow(std::clamp(rl, 0.03f, 2.5f), 1.f / 2.2f);
+		for (int k = 0; k < 3; k++)
+			v[i].col[k] = (u8)std::min(255.f, v[i].col[k] * m + 0.5f);
+	}
+}
 
 // A painted beam (the stage's media.beamPolys): a long bright strip. Its vertices are kept in view
 // space for the renderer, which turns them into a beam of light.
@@ -361,7 +420,17 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 {
 	if (prevPolyHook != nullptr)
 		prevPolyHook(v, count, listType, pp);
+	if (vertexRelight && pp->count != 0 && (listType == ListType_Punch_Through || listType == ListType_Translucent || listType == ListType_Opaque))
+		relightVertices(v, count, listType, pp);
 	const RtSceneDef *sc = scene.load();
+	if (sc != nullptr && pp->count != 0 && (listType == ListType_Opaque || listType == ListType_Translucent))
+		for (const RtSceneDef::StageDetect& d : sc->stageDetect)
+			if (d.match.matches(pp->tsp.full, pp->tcw.full, listType == ListType_Opaque ? RtPolyMatch::Opaque : RtPolyMatch::Translucent))
+			{
+				detectedStage = d.stage;
+				detectedFrame = FrameCount;
+				break;
+			}
 	if (!dropBakedShadows || listType != ListType_Translucent || pp->count == 0 || sc == nullptr)
 		return;
 	// Virtua Tennis 2: 3D scene only, its polygons use user tile clipping (inside), 2D logos with
@@ -431,6 +500,54 @@ void aot_rt_frame(bool rayTracing, const void *key)
 	const RtCamera cam = aot_rt_camera(key);
 	dropCamera = cam;
 	paintedBeams.clear();
+	// relight per vertex: the stage's lights in view space (the court's world frame, as the renderer)
+	vertexRelight = false;
+	vertexLights.clear();
+	if (rayTracing && (aot_rt_effects() & 0x10) && cam.valid && cam.worldValid && scene.load() != nullptr)
+	{
+		const RtStageDef& st = scene.load()->stage(cam.stage);
+		const float *W = cam.world;
+		const float s = std::sqrt(W[1] * W[1] + W[4] * W[4] + W[7] * W[7]);
+		const float up[3] = { W[1] / s, W[4] / s, W[7] / s };
+		const float t[3] = { W[9], W[10], W[11] };
+		if (st.lighting.relightVertices && s > 1e-4f && t[0] * up[0] + t[1] * up[1] + t[2] * up[2] < -3.f)
+		{
+			auto toView = [&](const std::array<float, 3>& p, float sx, float sz, float out[3]) {
+				for (int k = 0; k < 3; k++)
+					out[k] = t[k] + (W[k * 3] * p[0] * sx + W[k * 3 + 1] * p[1] + W[k * 3 + 2] * p[2] * sz) / s;
+			};
+			for (const RtLightDef& def : st.lights)
+				for (int m = 0; m < 4; m++)
+				{
+					if ((m & ~def.mirror) != 0)
+						continue;
+					const float sx = (m & 1) ? -1.f : 1.f, sz = (m & 2) ? -1.f : 1.f;
+					VertexLight l {};
+					toView(def.pos, sx, sz, l.pos);
+					l.spot = def.hasAim;
+					if (def.hasAim)
+					{
+						float a[3];
+						toView(def.aim, sx, sz, a);
+						const float d[3] = { a[0] - l.pos[0], a[1] - l.pos[1], a[2] - l.pos[2] };
+						const float n = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+						for (int k = 0; k < 3; k++)
+							l.axis[k] = d[k] / n;
+						l.cosOuter = std::cos(def.outer * 3.14159265f / 180.f);
+						l.cosInner = std::cos(def.inner * 3.14159265f / 180.f);
+					}
+					l.intensity = (0.2126f * def.color[0] + 0.7152f * def.color[1] + 0.0722f * def.color[2]) * def.intensity;
+					vertexLights.push_back(l);
+				}
+			vertexFacing = st.lighting.vertexFacing;
+			vertexCentreLight = vertexLightAt(t, true, up);
+			vertexSkyLevel = st.lighting.skyLevel >= 0.f ? st.lighting.skyLevel : 0.2f;
+			vertexFarStart = st.lighting.farFade[1];
+			vertexMaxDistance = st.lighting.vertexMaxDistance;
+			vertexNeedUserClip = scene.load()->bakedShadowsNeedUserClip;
+			vertexRelight = vertexCentreLight > 0.f;
+		}
+	}
 	dropBakedShadows = (rayTracing ? rtDrawing && cam.valid && cam.ambient < 0.99f : envList != nullptr) && scene.load() != nullptr;
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)

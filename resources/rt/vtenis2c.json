@@ -91,7 +91,20 @@
 					"baked": true,
 					"share": 0.25,
 					"radius": 7.5,
-					"shadesBodies": true
+					"shadesBodies": true,
+					"color": [
+						1.0,
+						0.96,
+						0.88
+					],
+					"intensity": 1.0,
+					"aim": [
+						0,
+						0,
+						0
+					],
+					"inner": 22,
+					"outer": 48
 				}
 			],
 			"lines": [
@@ -448,7 +461,7 @@
 				}
 			],
 			"media": {
-				"density": 0.01,
+				"density": 0.025,
 				"samples": 3,
 				"color": [
 					1.0,
@@ -466,7 +479,8 @@
 							417
 						],
 						"mirror": "xz",
-						"halfAngle": 5,
+						"halfAngle": 3,
+						"intensity": 5,
 						"aims": [
 							[
 								-30,
@@ -516,7 +530,72 @@
 					}
 				]
 			},
-			"materials": []
+			"materials": [
+				{
+					"what": "the green neon rail around the court: it glows",
+					"list": "opaque",
+					"tsp": "200ca45b",
+					"tcw": "c81a4d00",
+					"emissive": true
+				},
+				{
+					"what": "the umpire chair's painted metal frame",
+					"list": "opaque",
+					"tsp": "2008a45b",
+					"tcw": "c8188a00",
+					"roughness": 0.3,
+					"specular": 0.08
+				},
+				{
+					"what": "the court (blue acrylic)",
+					"list": "opaque",
+					"tsp": "2008246d",
+					"tcw": "c81b0b00",
+					"roughness": 0.3,
+					"specular": 0.04,
+					"reflect": 0.6
+				},
+				{
+					"what": "the court lines",
+					"list": "opaque",
+					"tsp": "2009245b",
+					"tcw": "c814db00",
+					"roughness": 0.35,
+					"specular": 0.04,
+					"reflect": 0.5
+				},
+				{
+					"what": "the green rooftop floor around the court",
+					"list": "opaque",
+					"tsp": "2008246d",
+					"tcw": "c818f800",
+					"roughness": 0.75,
+					"specular": 0.03,
+					"reflect": 0.0
+				}
+			],
+			"lighting": {
+				"comment": "relight (levels 5 and 6): a dark night sky, the four towers light the court (calibrated to the game's level there), the rest falls off with distance and the towers' cones",
+				"sky": [
+					0.25,
+					0.32,
+					0.55
+				],
+				"skyLevel": 0.06,
+				"exposure": 1.0,
+				"lineScale": 1.5,
+				"farFade": [
+					1800,
+					2600
+				],
+				"relightVertices": true
+			},
+			"ground": {
+				"what": "acrylic hard court and the painted rooftop floor: semi-gloss, reflects the players and lights",
+				"roughness": 0.75,
+				"specular": 0.03,
+				"reflect": 0.0
+			}
 		}
 	}
 }

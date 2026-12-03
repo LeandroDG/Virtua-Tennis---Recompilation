@@ -77,10 +77,41 @@ RtPolyMatch polyMatch(const json& j)
 	return m;
 }
 
+RtMaterialDef material(const json& j)
+{
+	RtMaterialDef m;
+	m.match = polyMatch(j);
+	m.roughness = value(j, "roughness", m.roughness);
+	m.specular = value(j, "specular", m.specular);
+	m.reflect = value(j, "reflect", m.reflect);
+	m.emissive = value(j, "emissive", false);
+	return m;
+}
+
 RtStageDef stage(const json& j)
 {
 	RtStageDef s;
 	s.name = value<std::string>(j, "name", "");
+	if (j.contains("ground"))
+		s.ground = material(j["ground"]);
+	if (j.contains("lighting"))
+	{
+		const json& g = j["lighting"];
+		s.lighting.sky = vec3(g, "sky", s.lighting.sky);
+		s.lighting.skyLevel = value(g, "skyLevel", s.lighting.skyLevel);
+		s.lighting.sunColor = vec3(g, "sunColor", s.lighting.sunColor);
+		s.lighting.exposure = value(g, "exposure", s.lighting.exposure);
+		s.lighting.lineScale = value(g, "lineScale", s.lighting.lineScale);
+		s.lighting.relightVertices = value(g, "relightVertices", false);
+		s.lighting.vertexFacing = value(g, "vertexFacing", s.lighting.vertexFacing);
+		s.lighting.vertexMaxDistance = value(g, "vertexMaxDistance", s.lighting.vertexMaxDistance);
+		if (g.contains("farFade"))
+			s.lighting.farFade = { g["farFade"][0].get<float>(), g["farFade"][1].get<float>() };
+	}
+	if (j.contains("materials"))
+		for (const json& m : j["materials"])
+			if (s.materials.size() < 14)
+				s.materials.push_back(material(m));
 	const std::string sun = value<std::string>(j, "sun", "game");
 	s.sun = sun == "off" ? RtStageDef::Off : sun == "bodies" ? RtStageDef::Bodies : RtStageDef::Game;
 	if (j.contains("lights"))
@@ -96,6 +127,12 @@ RtStageDef stage(const json& j)
 			d.radius = value(l, "radius", 7.5f);
 			d.shadesGround = value(l, "shadesGround", true);
 			d.shadesBodies = value(l, "shadesBodies", true);
+			d.color = vec3(l, "color", d.color);
+			d.intensity = value(l, "intensity", 1.f);
+			d.hasAim = l.contains("aim");
+			d.aim = vec3(l, "aim");
+			d.inner = value(l, "inner", d.inner);
+			d.outer = value(l, "outer", d.outer);
 			s.lights.push_back(d);
 		}
 	if (j.contains("emitters"))
@@ -153,6 +190,9 @@ RtStageDef stage(const json& j)
 				d.from = vec3(b, "from");
 				d.mirror = mirror(b);
 				d.halfAngle = value(b, "halfAngle", 5.f);
+				d.intensity = value(b, "intensity", 1.f);
+				if (b.contains("color"))
+					d.color = { b["color"][0].get<float>(), b["color"][1].get<float>(), b["color"][2].get<float>() };
 				if (b.contains("aims"))
 					for (const json& a : b["aims"])
 						d.aims.push_back({ a[0].get<float>(), a[1].get<float>(), a[2].get<float>() });
@@ -169,6 +209,9 @@ std::unique_ptr<RtSceneDef> parse(const std::string& text, const std::string& or
 		auto scene = std::make_unique<RtSceneDef>();
 		scene->game = value<std::string>(j, "game", "");
 		scene->stageAddr = hex(j, "stageAddr");
+		if (j.contains("stageDetect"))
+			for (const json& d : j["stageDetect"])
+				scene->stageDetect.push_back({ value(d, "stage", -1), polyMatch(d) });
 		if (j.contains("render"))
 		{
 			const json& r = j["render"];

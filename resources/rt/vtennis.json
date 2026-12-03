@@ -1,6 +1,29 @@
 {
 	"comment": "Virtua Tennis: ray-traced lighting scene. See vtenis2c.json and docs/RT Lighting Architecture.md.",
 	"game": "vtennis",
+	"stageDetect": [
+		{
+			"comment": "the indoor court of the player profiles (U.S. Super Tennis), recognised by three of its opaque polygons: each drawn once in all 11 indoor shots checked, in none of 8 shots of the other courts",
+			"stage": 100,
+			"list": "opaque",
+			"tsp": "200e2476",
+			"tcw": "c81d7800"
+		},
+		{
+			"comment": "the indoor court of the player profiles (U.S. Super Tennis), recognised by three of its opaque polygons: each drawn once in all 11 indoor shots checked, in none of 8 shots of the other courts",
+			"stage": 100,
+			"list": "opaque",
+			"tsp": "2008a46d",
+			"tcw": "c81d4800"
+		},
+		{
+			"comment": "the indoor court of the player profiles (U.S. Super Tennis), recognised by three of its opaque polygons: each drawn once in all 11 indoor shots checked, in none of 8 shots of the other courts",
+			"stage": 100,
+			"list": "opaque",
+			"tsp": "2009245b",
+			"tcw": "c811ca00"
+		}
+	],
 	"render": {
 		"shadowRaysPerLight": 2,
 		"bodyConeRadius": 0.25,
@@ -71,11 +94,8 @@
 	"stages": {
 		"default": {
 			"sun": "game"
-		}
-	},
-	"indoorCandidate": {
-		"comment": "the indoor court of the player profiles: four baked shadows per player, fitted lights below. Not enabled: no reliable stage id yet (0x0C323D24 is not one: 1 on the indoor court, but 2 and 8 on clay and grass in savestates). Needs detection by the court's own polygons.",
-		"stage": {
+		},
+		"100": {
 			"name": "indoor",
 			"sun": "bodies",
 			"lights": [

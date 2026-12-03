@@ -258,3 +258,14 @@ floodlights/lines (Tokyo ~1 ms). Path traced: + 1 bounce ray + ~2 shadow rays at
 - Alpha-tested casters (`polygons.alphaCasters`) share the net's geometry, textures in slots 1-7.
 - RT pass GPU time (1080p internal, `VNBA_RT_TIMING`), levels 4 / 5 / 6: VT1 day 5.8 / 6.1 / 5.9 ms,
   VT2 clay+hard 4.1 / 4.9 / 4.7 ms, Tokyo night 7.8 / 8.3 / 8.1 ms.
+
+### Beams and stage detection (2026-12-03)
+
+- Config beams (`media.beams`) take `intensity` and `color` like the painted ones (they were lit at
+  1, twenty times dimmer than the painted cones). Tokyo: density 0.025, intensity 5, 3 deg cones.
+- The medium fades out within 1.5-7 m of the court: where twelve beams meet the court they summed
+  into a bright veil over it; shafts now show in the air between the towers and the court.
+- `stageDetect`: a stage recognised by its own polygons (tsp/tcw, list), held for 60 frames after
+  the last one is drawn; it takes precedence over `stageAddr`. VT1's indoor court (stage 100) uses
+  three opaque polygons found in all 11 indoor shots checked and in none of 8 shots of the other
+  courts (attract clay/grass/hard, savestates 6, 7, 9).

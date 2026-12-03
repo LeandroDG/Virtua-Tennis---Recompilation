@@ -5,8 +5,8 @@ from the user's own ROM. Nothing is downloaded or shipped: the textures are deco
 locally, and named by the hash Flycast computes for them at runtime.
 
 ```
-pip install numpy pillow xxhash scipy            # extraction + install
-pip install torch spandrel                        # only for upscaling (CUDA GPU recommended)
+pip install numpy pillow xxhash scipy opencv-python   # extraction, colour lock, install
+pip install torch spandrel spandrel_extra_arches       # upscaling (CUDA GPU recommended); extra_arches for CodeFormer
 python build_pack.py vtenis2c.zip --data <emulator data dir> --model 4x-UltraSharpV2.safetensors     --face-model codeformer.pth                     # optional: face model on the player faces only
 ```
 
@@ -54,6 +54,13 @@ the model: colours below 2 original texels come from the upscale, so skin tone a
 change. At full strength the models make the faces generic (green eyes turn blue, faces get airbrushed).
 One VT1 face (`71ab7f7becf8a55e`) is left out: the model painted glasses on it.
 
+## Flags
+
+The flag textures are tiny and dithered (VT1's ranking flags are 28x17 texels), so `flags.py` redraws
+them from their geometric definitions (stripes, crosses, stars) at the upscaled resolution, inside the
+same cells so the game's texture coordinates still match, with clean black frames. Spain's coat of arms
+is artwork, not geometry: it is taken from the upscale and recoloured to the redrawn stripes.
+
 ## Validation (attract mode, runtime texture dumps)
 
 - VT2: 2282 images. 224 of 240 dumped hashes are reproduced. The rest are 2 generated 8x8 textures,
@@ -71,5 +78,6 @@ One VT1 face (`71ab7f7becf8a55e`) is left out: the model painted glasses on it.
 - `upscale.py`: spandrel super-resolution with tiling and alpha
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player face textures
+- `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells
 - `install.py`: hardlinks one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above

@@ -1,4 +1,4 @@
-"""Install a texture set as Flycast custom textures: one <hash>.png per hash (hardlinks when possible).
+"""Install a texture set as Flycast custom textures: one <hash>.png per hash.
 
   python install.py <orig dir with manifest.json> <image dir> <Flycast data dir> [--erode-alpha kyaku]
                     [--keep-original SUBSTR]
@@ -42,9 +42,6 @@ for img, v in man['images'].items():
         if eroded is not None:
             eroded.save(q)
         else:
-            try:
-                os.link(p, q)
-            except OSError:
-                shutil.copy(p, q)
+            shutil.copy(p, q)   # a copy, not a hardlink: rebuilding the work dir must not change an installed pack
         n += 1
 print(n, 'textures installed into', dst)

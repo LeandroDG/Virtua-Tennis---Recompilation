@@ -147,7 +147,7 @@ def main():
         S = upi.shape[0] / src.shape[0]
         inv = cv2.invertAffineTransform(cv2.getAffineTransform(pts * S, FFHQ))
         H, W = upi.shape[:2]
-        back = cv2.warpAffine(r, inv, (W, H), flags=cv2.INTER_CUBIC)
+        back = cv2.warpAffine(r, inv, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
         if a.keep_colour:
             # take only the detail from the face model, keep the upscale's colours (skin tone, eye colour)
             s = a.keep_colour * S

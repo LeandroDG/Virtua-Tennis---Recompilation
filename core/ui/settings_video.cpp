@@ -264,6 +264,10 @@ void gui_settings_video()
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,
     				T("Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nFor the best quality also raise the Internal Resolution above your screen resolution (supersampling)."));
     	}
+    	OptionCheckbox(T("Round Ball"), config::SmoothModels,
+    			T("Draws the ball as a smooth sphere instead of the original 80-triangle mesh. Its texture and lighting are unchanged.\nWorks with every renderer."));
+    	OptionCheckbox(T("Smooth Characters"), config::SmoothCharacters,
+    			T("Rounds the players and other 3D models using their own normals: smoother shoulders, heads, caps and wristbands. Textures, logos and lighting are unchanged.\nWorks with every renderer."));
 #endif
     }
 	if (perPixel)

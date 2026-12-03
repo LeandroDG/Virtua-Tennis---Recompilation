@@ -189,8 +189,11 @@ void aot_run_hook(u32 pc, Sh4Context *ctx)
 {
 }
 
+void aot_model_smooth_init();
+
 static void applyGamePatches()
 {
+	aot_model_smooth_init();
 	extern float vnba_sprite_squeeze, vnba_sprite_keep_z;
 	extern bool vnba_sprite_fill_edges, vnba_sprite_keep_fullscreen;
 	aot_ws_active = wsEnabled();

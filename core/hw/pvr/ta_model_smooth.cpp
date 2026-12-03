@@ -290,6 +290,8 @@ constexpr float DecalMaxDistance = 1.5f;	// model units (the logos float ~0.35 a
 constexpr float DefaultCreaseAngle = 180.f;
 // a model whose curved surface moves further than this share of its thickness is drawn as it is
 constexpr float MaxBulgeRatio = 0.4f;
+// an edge curves only if its control points move less than this share of the width of its triangles
+constexpr float MaxSwingPerWidth = 0.5f;
 
 // Nearest opaque triangle under point q: plane distance and barycentrics (clamped to the triangle)
 bool findAttach(const ModelSmoothCache& cache, const V3& q, ModelSmoothCache::Attach& best, bool strict)
@@ -576,9 +578,11 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		cache->clusterCount = (u32)seed.size();
 		clusterNormals(raw, *cache);
 	}
-	struct Tri { u32 id[3]; const RawVertex *v[3]; bool valid; V3 face; };
+	struct Tri { u32 id[3]; const RawVertex *v[3]; bool valid; V3 face; float area2; };
 	std::vector<std::vector<Tri>> tris(raw.size());
-	struct EdgeUse { const V3 *na, *nb; V3 face; };	// normals at the lower and higher id, face normal
+	// normals at the lower and higher id, face normal, edge (lower to higher id) and the triangle's
+	// width across it
+	struct EdgeUse { const V3 *na, *nb; V3 face; V3 e; float width; };
 	std::unordered_map<u64, std::vector<EdgeUse>> edges;
 	auto edgeKey = [](u32 a, u32 b) { return a < b ? ((u64)a << 32 | b) : ((u64)b << 32 | a); };
 	for (size_t s = 0; s < raw.size(); s++)
@@ -599,13 +603,18 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 				if (t.face.dot(t.v[0]->n + t.v[1]->n + t.v[2]->n) < 0.f)
 					t.face = t.face * -1.f;
 				t.valid = t.valid && len > 0.f;
+				t.area2 = len;
 			}
 			if (t.valid)
 				for (int e = 0; e < 3; e++)
 				{
 					const int a = e, b = (e + 1) % 3;
 					const bool swap = t.id[a] > t.id[b];
-					edges[edgeKey(t.id[a], t.id[b])].push_back(swap ? EdgeUse { &t.v[b]->n, &t.v[a]->n, t.face } : EdgeUse { &t.v[a]->n, &t.v[b]->n, t.face });
+					const V3 ev = swap ? t.v[a]->p - t.v[b]->p : t.v[b]->p - t.v[a]->p;
+					const float elen = std::sqrt(ev.dot(ev));
+					const float width = elen > 0.f ? t.area2 / elen : 0.f;
+					edges[edgeKey(t.id[a], t.id[b])].push_back(swap ? EdgeUse { &t.v[b]->n, &t.v[a]->n, t.face, ev, width }
+							: EdgeUse { &t.v[a]->n, &t.v[b]->n, t.face, ev, width });
 				}
 			tris[s].push_back(t);
 		}
@@ -649,6 +658,15 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		// and, with a crease angle set, the faces meet at a shallow enough angle
 		if (ok && cosCrease > -1.f)
 			ok = uses[0].face.dot(uses[1].face) > cosCrease;
+		// and the curve stays small next to the triangles it bends: a long edge of a thin tube (chair
+		// frames) with tilted normals would otherwise swing out far beyond the tube, as a fin
+		if (ok)
+		{
+			const EdgeUse& u = uses[0];
+			const float swing = std::max(std::fabs(u.e.dot(*u.na)), std::fabs(u.e.dot(*u.nb))) / 3.f;
+			for (const EdgeUse& w : uses)
+				ok = ok && swing <= MaxSwingPerWidth * w.width;
+		}
 		smooth[key] = ok;
 		if (ok)
 			cache->smoothEdges++;

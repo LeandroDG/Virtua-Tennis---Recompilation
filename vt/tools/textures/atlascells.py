@@ -8,10 +8,10 @@ edge, which then shows as a thin line next to the neighbouring glyph (VT2 rankin
 "0"). Here every cell is upscaled on its own, padded with its own edge texels, and pasted back in place, so
 nothing crosses a cell boundary. Runs on the raw upscale, before alphaprep post / colorlock.
 
-CELLS: image -> (x edges, y edges) in original texels, upright PNG coordinates. Measured from the UVs the
-game uses (logged at runtime), not guessed.
+Cell rectangles come from atlas_cells.json (see CELLS below).
 """
 import argparse
+import json
 import os
 import sys
 
@@ -20,11 +20,12 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-CELLS = {
-    # VT2 ranking money digits ($0123 / 4567 / 89, ...): 12-texel cells, rows of 17
-    '4a5d668d5c2b482a.png': ([0, 12, 24, 36, 42, 48], [0, 17, 34, 51]),
-}
-PAD = 4
+# image -> [[x0, y0, x1, y1], ...] cell rectangles in original texels, upright PNG coordinates. Taken from the
+# axis-aligned UV rectangles the game draws with each texture (logged at runtime over the attract of both
+# games; only textures cut on whole texels, nested rectangles dropped). Data, not guesses: atlas_cells.json.
+CELLS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'atlas_cells.json')))
+PAD = 2
+MARGIN_EMPTY = True
 
 
 def main():
@@ -36,15 +37,21 @@ def main():
     desc, model, half = upscale.load(a.model, False)
     scale = desc.scale
     n = 0
-    for key, (xs, ys) in CELLS.items():
+    for key, cells in CELLS.items():
         p = os.path.join(a.prep, key)
         if not os.path.exists(p) or not os.path.exists(os.path.join(a.final, key)):
             continue
         src = np.asarray(Image.open(p).convert('RGBA'))
         out = np.asarray(Image.open(os.path.join(a.final, key)).convert('RGBA')).copy()
-        for y0, y1 in zip(ys, ys[1:]):
-            for x0, x1 in zip(xs, xs[1:]):
+        H0, W0 = src.shape[:2]
+        for x0, y0, x1, y1 in cells:
+            x0, x1 = max(0, x0), min(W0, x1); y0, y1 = max(0, y0), min(H0, y1)
+            if x1 - x0 > 0 and y1 - y0 > 0:
+                # empty margin around the cell: colour continues from the edge (no dark fringe from the
+                # model), alpha is 0, so each glyph is upscaled on its own on a transparent canvas
                 cell = np.pad(src[y0:y1, x0:x1], ((PAD, PAD), (PAD, PAD), (0, 0)), mode='edge')
+                if MARGIN_EMPTY:
+                    cell = cell.copy(); cell[:PAD, :, 3] = 0; cell[-PAD:, :, 3] = 0; cell[:, :PAD, 3] = 0; cell[:, -PAD:, 3] = 0
                 up = np.asarray(upscale.upscale_image(model, scale, Image.fromarray(cell, 'RGBA'), 0, 0, half))
                 if up.shape[2] == 3:
                     up = np.dstack([up, np.full(up.shape[:2], 255, np.uint8)])

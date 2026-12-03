@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "types.h"
 #include "ta_ctx.h"
 #include "emulator.h"
@@ -80,7 +81,7 @@ struct Renderer
 	virtual BaseTextureCacheData *GetTexture(TSP tsp, TCW tcw, int area = 0) { return nullptr; }
 
 protected:
-	bool resetTextureCache = false;
+	std::atomic<bool> resetTextureCache { false };
 	bool clearLastFrame = false;
 	bool updatePalette = true;
 	bool updateFogTable = true;

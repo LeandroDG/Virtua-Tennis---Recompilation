@@ -246,3 +246,15 @@ levels 1-4 are unchanged.
 Relight: one shadow ray per light per pixel plus the 4 AO rays (today's cost, ~1-2 ms) plus the
 floodlights/lines (Tokyo ~1 ms). Path traced: + 1 bounce ray + ~2 shadow rays at the hit
 (~1.5-3 ms). Measured with GPU timestamps around the RT pass (VNBA_RT_TIMING=1).
+
+### Status after calibration (2026-12-03)
+
+- Mode 2 estimates the difference from the game's ambient: a miss adds nothing, a hit within the
+  bounce radius adds `w(t) (L_hit - amb)`. Day courts now match mode 1 (no more -1.6 luma).
+- Gain is limited by each pixel's headroom (and none on the far backdrop) instead of a fixed cap.
+- Floodlights in relight: the game's lighting times the visible fraction of their light, towers
+  weighted by how much they light the surface (ground-measured shares as absolute light left
+  players at half brightness).
+- Alpha-tested casters (`polygons.alphaCasters`) share the net's geometry, textures in slots 1-7.
+- RT pass GPU time (1080p internal, `VNBA_RT_TIMING`), levels 4 / 5 / 6: VT1 day 5.8 / 6.1 / 5.9 ms,
+  VT2 clay+hard 4.1 / 4.9 / 4.7 ms, Tokyo night 7.8 / 8.3 / 8.1 ms.

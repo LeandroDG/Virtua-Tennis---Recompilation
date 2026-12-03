@@ -98,6 +98,9 @@ def main():
                 manifest[key] = dict(source=source, index=i, w=w, h=img.shape[0], fmt=f, hashes=[])
             manifest[key]['hashes'] += ['%08x' % x for x in hashes if '%08x' % x not in manifest[key]['hashes']]
     json.dump(dict(game=game, game_id=GAME_IDS[game], images=manifest), open(os.path.join(a.out, 'manifest.json'), 'w'), indent=0)
+    if len(manifest) < 500:
+        sys.exit(f'{a.rom}: only {len(manifest)} textures found; this does not look like the expected '
+                 'Virtua Tennis (vtennis.zip) / Virtua Tennis 2 (vtenis2c.zip) MAME romset')
     print(f"{game}: {len(manifest)} images, {sum(len(v['hashes']) for v in manifest.values())} hashes")
 
 

@@ -269,3 +269,37 @@ floodlights/lines (Tokyo ~1 ms). Path traced: + 1 bounce ray + ~2 shadow rays at
   the last one is drawn; it takes precedence over `stageAddr`. VT1's indoor court (stage 100) uses
   three opaque polygons found in all 11 indoor shots checked and in none of 8 shots of the other
   courts (attract clay/grass/hard, savestates 6, 7, 9).
+
+### Relight with our own lights (2026-12-03, levels 5 and 6)
+
+Levels 5/6 no longer rebuild the game's lighting: every receiver the RT pass sees is lit by our
+lights, in linear, and the pixel becomes `albedo x E + S` (albedo = colour / E_game, linear).
+
+- **E**: sky (`lighting.sky`, `skyLevel` of the court's level; default 0.4x the game's ambient,
+  linear) times what the hemisphere rays find open; the sun (day stages, `lighting.sunColor`);
+  the stage's lights as spots (`color`, `intensity`, per-mirror `intensities`, `aim`, `inner`,
+  `outer`, inverse square with `lighting.minDistance` as the near limit, soft shadows from anything
+  at any distance); glowing lines and emitters (`lineScale`); bounce: the hit's albedo times our
+  light there (level 6: 40 m, one light sampled with a shadow ray).
+- **Exposure**: on the CPU, the stage's lights are scaled so that the court's centre, unshadowed,
+  gets the game's own level (`exposure` x E_game(ground)); everything else follows from distances,
+  cones and shadows.
+- **S**: GGX highlights (Smith masking) on glossy materials only, ray-traced reflections with their
+  own roughness (`reflectRoughness`), hits relit by our light, misses the sky.
+- **Materials** (`ground`, `materials` per stage, TSP/TCW): roughness, specular (F0), reflect,
+  reflectRoughness, emissive. A primary ray finds the pixel's triangle; the opaque polygon ranges
+  (binding 15) give its material.
+- **Composition**: mul = Rl^(1/2.2) (<= 1), add = the gain and `pow(lin x Rl + S, 1/2.2)` minus it,
+  with a shoulder above 0.7 linear. Rl capped at 1.8.
+- **What the RT pass can't see** (punch-through and translucent: the crowd, the stands' sprites)
+  is relit per vertex in the TA poly hook (`lighting.relightVertices`) with the same spots and
+  falloff, no shadows; additive glows, 2D overlays and the city backdrop (beyond
+  `vertexMaxDistance`) keep the game's colours.
+- **Tokyo**: dark sky (0.025), four towers aimed at the court (28/42 deg, key 1.3 behind the usual
+  camera, fill 0.7), semi-gloss acrylic court with a subtle clear-coat reflection, emissive neon
+  rail whose line light spills green on the floor.
+- **Debug**: `VNBA_RT_RELIGHTDBG` = 1 (E/E_game, grey 0.5 = 1), 2 (S), 3 (material ids), 4 (sun);
+  `VNBA_RT_LOGRELIGHT=<file>` (exposure and lights); `VNBA_RT_FARBODY=0`.
+
+Known limits: four equal floodlights make faint multiple shadows (physically right, weaker than the
+game's painted blobs); the crowd is relit without shadows; reflections only see what is on screen.

@@ -127,4 +127,9 @@ private:
 	bool prevWorldValid = false;
 	glm::mat4 viewToPrevView { 1.f };
 	bool viewToPrevValid = false;
+	// GPU timing of the RT pass (VNBA_RT_TIMING)
+	vk::UniqueQueryPool timingPool;
+	u32 timingFrame = 0;
+	u32 timingCount = 0;
+	double timingSum = 0;
 };

@@ -64,7 +64,8 @@ struct Light { vec4 a, b, c, d; };
 const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8u, LIGHT_NET_FULLRES = 16u,
 		LIGHT_MEDIA = 32u, LIGHT_SURFACE = 64u;
 // h2.yzw = (frame index, 1: the previous frame's history can be reused, history length cap);
-// prevRow0..2: view space -> the previous frame's view space (camera motion); h7.xy = low-res size
+// prevRow0..2: view space -> the previous frame's view space (camera motion); h7.xy = low-res size,
+// h7.z = mode (0: overlay on the game's lighting, 1: relight, 2: relight + path traced indirect light)
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
 	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; };
 // the previous frame's accumulated layers (temporal pass)
@@ -311,6 +312,31 @@ vec3 beams(vec3 dir, float tEnd, float jitter)
 	return sum * h0.z * h3.rgb;
 }
 
+// Closest opaque hit along a ray: distance (or -1) and the hit triangle's normal facing the ray
+float traceHit(vec3 origin, vec3 dir, float tMin, float tMax, out vec3 nh)
+{
+	nh = vec3(0.0);
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullNoOpaqueEXT, 0xFF, origin, tMin, dir, tMax);
+	while (rayQueryProceedEXT(rq))
+		;
+	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+		return -1.0;
+	int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+	vec3 v[3];
+	for (int k = 0; k < 3; k++)
+	{
+		uint i = triIdx[prim * 3 + k];
+		v[k] = vec3(vtxPos[i * 3u], vtxPos[i * 3u + 1u], vtxPos[i * 3u + 2u]);
+	}
+	nh = cross(v[1] - v[0], v[2] - v[0]);
+	float len = length(nh);
+	nh = len > 1e-8 ? nh / len : -dir;
+	if (dot(nh, dir) > 0.0)
+		nh = -nh;
+	return rayQueryGetIntersectionTEXT(rq, true);
+}
+
 // Closest hit distance along a ray, or -1
 float traceClosest(vec3 origin, vec3 dir, float tMax)
 {
@@ -492,7 +518,7 @@ void main()
 	// a caster right above them (a short ray straight up, jittered in a small cone: soft edge) are
 	// in its shadow for every light; fades out as the caster rises (5 to 12 cm).
 	float under = 0.0;
-	if (onGround && horizontal > 0.0)
+	if (onGround && horizontal > 0.0 && h2.x >= 0.0)
 	{
 		vec3 t1u = normalize(abs(UP.x) < 0.9 ? cross(UP.xyz, vec3(1, 0, 0)) : cross(UP.xyz, vec3(0, 1, 0)));
 		vec3 t2u = cross(UP.xyz, t1u);
@@ -509,7 +535,8 @@ void main()
 				under = 1.0 - smoothstep(0.5, 1.2, t);
 		}
 	}
-	for (int k = 0; k < int(h0.x); k++)
+	// (relight: its own light loop below)
+	for (int k = 0; k < (h7.z >= 1.0 ? 0 : int(h0.x)); k++)
 	{
 		const uint flags = uint(lights[k].c.w);
 		if ((flags & (LIGHT_SURFACE | LIGHT_BAKED)) != (LIGHT_SURFACE | LIGHT_BAKED))
@@ -563,7 +590,58 @@ void main()
 				netStrength = max(share * receiver, 0.004);
 		}
 	}
-	mul *= 1.0 - min(lost, 0.9);
+	// Relight (h7.z >= 1): the pixel's colour is albedo x E_game, the game's irradiance
+	// min(1, ambient + max(0, n.l)) with its light (the light colour cancels). The result is
+	// albedo x E with our lighting: the multiply layer gets E / E_game, the gain above 1 goes to the
+	// add layer (the multiply is clamped to 1 on the colour target). See docs/RT Lighting
+	// Architecture.md. Same normal in E and E_game: unshadowed, with only the game's light, the
+	// ratio is 1 whatever the mismatch with the game's own vertex normals.
+	const int mode = int(h7.z);
+	const vec3 nr = smoothOK ? normalize(mix(ns, n, horizontal)) : n;
+	const vec3 Ls = normalize(pc.light.xyz);
+	const float amb = pc.misc.z;
+	const float eGame = clamp(min(1.0, amb + max(0.0, dot(nr, Ls))), max(amb, 0.25), 1.0);
+	float sunVis = 1.0, floodShare = 0.0, floodLight = 0.0;
+	vec3 eIndirect = vec3(amb);
+	if (mode >= 1)
+	{
+		mul = vec3(1.0);
+		netStrength = 0.0;
+		const float rw = max(horizontal, upright);
+		// the game's sun: its shadow (the net traced here, not by pass 2)
+		float ndlS = dot(nr, Ls);
+		if (ndlS > 0.02 && rw > 0.0)
+		{
+			vec3 origin = smoothOK && horizontal == 0.0 ? smoothOrigin + ns * (0.05 + 0.0005 * w) : shadowOrigin;
+			float blockedS = blockedFraction(origin, Ls, mix(abs(h2.x), 0.012, horizontal), tMin, mix(15.0, pc.misc.w, horizontal), 4, rot, true, footprint);
+			sunVis = 1.0 - max(blockedS, under * horizontal);
+		}
+		// the stage's floodlights (baked point lights): each brings its share of the ground's light
+		// from its own direction (players lit from the four towers)
+		for (int k = 0; k < int(h0.x); k++)
+		{
+			const uint flags = uint(lights[k].c.w);
+			if ((flags & (LIGHT_SURFACE | LIGHT_BAKED)) != (LIGHT_SURFACE | LIGHT_BAKED) || lights[k].a.w != 0.0)
+				continue;
+			vec3 toLight = lights[k].a.xyz - shadowOrigin;
+			float dist = length(toLight);
+			vec3 Lk = toLight / dist;
+			float share = max(lights[k].d.y, 0.0);
+			floodShare += share;
+			float ndl = dot(nr, Lk);
+			if (ndl <= 0.02 || rw <= 0.0)
+				continue;
+			// relative to the ground's (where the share was measured)
+			float g = min(ndl / max(dot(UP.xyz, Lk), 0.2), 2.0);
+			vec3 origin = smoothOK && horizontal == 0.0 ? smoothOrigin + ns * (0.05 + 0.0005 * w) : shadowOrigin;
+			float blocked = blockedFraction(origin, Lk, mix(abs(h2.x), lights[k].d.x / dist, horizontal), tMin,
+					min(mix(15.0, pc.misc.w, horizontal), dist), int(lights[k].d.z), rot + float(k) * 1.618, true, footprint);
+			blocked = max(blocked, under * horizontal);
+			floodLight += share * g * (1.0 - blocked);
+		}
+	}
+	else
+		mul *= 1.0 - min(lost, 0.9);
 
 	// Ambient occlusion and one bounce of light: cosine-weighted rays over the hemisphere. Close
 	// hits occlude; hits on visible surfaces bring their colour (screen-space radiance)
@@ -578,6 +656,7 @@ void main()
 		float occlusion = 0.0;
 		float contact = 0.0;
 		vec3 bounce = vec3(0.0);
+		vec3 indirect = vec3(0.0);
 		// Hits on the court itself (its layers, raised lines) don't occlude the ground: only what
 		// rises above GROUND_BAND does. (A larger margin left a light ring around the feet: the
 		// grazing contact rays below reach that height only ~0.85 units away from a shoe.)
@@ -589,6 +668,32 @@ void main()
 			float r = sqrt((float(i) + 0.5) / float(RAYS));
 			float a = rotAO + float(i) * 2.3999632;
 			vec3 dir = normalize((t1 * cos(a) + t2 * sin(a)) * r + n * sqrt(1.0 - r * r));
+			// (path traced: half the rays, the temporal pass's longer history averages them)
+			if (mode == 2 && (i & 1) == 1)
+				continue;
+			if (mode == 2)
+			{
+				// path traced: the light this ray brings (a miss: the sky, the game's ambient level;
+				// a hit: its albedo, from the screen when visible, times its direct light with one
+				// shadow ray towards the game's light). Cosine-weighted: the estimate is the mean.
+				vec3 nh;
+				float th = traceHit(aoOrigin, dir, 0.2, 200.0, nh);
+				if (th < 0.0)
+				{
+					indirect += vec3(amb);
+					continue;
+				}
+				vec3 X = aoOrigin + dir * th;
+				float eGameH = clamp(min(1.0, amb + max(0.0, dot(nh, Ls))), max(amb, 0.25), 1.0);
+				vec3 hitColor;
+				vec3 albedoH = colorAt(X, hitColor) ? min(hitColor / eGameH, vec3(0.9)) : vec3(0.35);
+				float ndlH = dot(nh, Ls);
+				float visH = ndlH > 0.0 ? visibility(X + nh * 0.3, Ls, 0.2, pc.misc.w, false, 1.0) : 0.0;
+				// further bounces folded in (the light the hit gets from its own surroundings:
+				// 1 / (1 - 0.6 albedo)); fireflies clamped before the accumulation
+				indirect += min(albedoH * (amb + max(ndlH, 0.0) * visH) / (1.0 - 0.6 * albedoH), vec3(1.5));
+				continue;
+			}
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
 			if (t < 0.0)
 				continue;
@@ -599,7 +704,10 @@ void main()
 				bounce += hitColor;
 		}
 		// (weaker on players and objects: their flat triangles would show)
-		mul *= 1.0 - pc.fx.z * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS);
+		if (mode == 2)
+			eIndirect = indirect / float(RAYS / 2);
+		else
+			mul *= 1.0 - pc.fx.z * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS);
 		// contact shadow on the ground: what touches it (feet, chair legs, a bag) stays grounded
 		// even when the sun shadow falls elsewhere
 		if (horizontal > 0.0 && pc.fx.z > 0.0)
@@ -617,8 +725,23 @@ void main()
 			}
 			mul *= 1.0 - min(pc.fx.z * 1.8, 0.9) * horizontal * min(contact / float(CONTACT_RAYS) * 2.0, 1.0);
 		}
-		if (pc.fx.w > 0.0)
+		if (pc.fx.w > 0.0 && mode == 0)
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
+	}
+
+	// Relight: E (sky or path traced indirect light, the game's sun with its shadow, the
+	// floodlights' shares) over E_game; the gain above 1 goes to the add layer
+	if (mode >= 1)
+	{
+		const float rw = max(horizontal, upright);
+		vec3 eSun = min(vec3(1.0), eIndirect + vec3(max(0.0, dot(nr, Ls)) * sunVis));
+		const float eGround = min(1.0, amb + max(0.0, dot(UP.xyz, Ls)));
+		vec3 e = eSun * (1.0 - floodShare) + vec3(eGround * floodLight);
+		vec3 ratio = clamp(e / eGame, vec3(0.0), vec3(3.0));
+		ratio = mix(vec3(1.0), ratio, rw);
+		vec3 colour = texelFetch(colorTex, ivec2(c), 0).rgb;
+		add += colour * max(ratio - 1.0, 0.0);
+		mul *= min(ratio, vec3(1.0));
 	}
 
 	// Light from glowing lines (neon bars, rows of lamps): for each segment within reach, its light
@@ -665,7 +788,7 @@ void main()
 			float seen = d > 0.1 ? visibility(lo, toX / d, 0.05, max(d - 1.0, 0.1), false, 1.0) : 1.0;
 			lineLight += lights[k].c.rgb * (sum * seen);
 		}
-		add += texelFetch(colorTex, ivec2(c), 0).rgb * lineLight;
+		add += texelFetch(colorTex, ivec2(c), 0).rgb * lineLight / (mode >= 1 ? eGame : 1.0);
 	}
 
 	// Light from the glowing things (neon bars, lamps): area lights, their whole surface glows.
@@ -740,7 +863,7 @@ void main()
 
 	// Where the net's shadow falls on the court: from the court point behind this pixel along the
 	// view ray, whatever this pixel shows (next to the net's base it mostly shows the net itself)
-	if (GROUND.z > 0.0 && pc.misc.z < 0.99 && dot(P, UP.xyz) < 0.0 && netFullRes)
+	if (GROUND.z > 0.0 && pc.misc.z < 0.99 && dot(P, UP.xyz) < 0.0 && netFullRes && mode == 0)
 	{
 		vec3 G = P * (GROUND.x / dot(P, UP.xyz));
 		bool groundNetHit;
@@ -822,8 +945,9 @@ void main()
 	m1 /= n; m2 /= n; a1 /= n; a2 /= n;
 	vec3 sm = sqrt(max(m2 - m1 * m1, 0.0)), sa = sqrt(max(a2 - a1 * a1, 0.0));
 	const float gamma = 1.5;
-	hm.rgb = clamp(hm.rgb, m1 - gamma * sm - 0.01, m1 + gamma * sm + 0.01);
-	ha.rgb = clamp(ha.rgb, a1 - gamma * sa - 0.002, a1 + gamma * sa + 0.002);
+	// (margins relative to the mean: the add layer is HDR)
+	hm.rgb = clamp(hm.rgb, m1 - gamma * sm - max(vec3(0.01), 0.05 * m1), m1 + gamma * sm + max(vec3(0.01), 0.05 * m1));
+	ha.rgb = clamp(ha.rgb, a1 - gamma * sa - max(vec3(0.002), 0.1 * a1), a1 + gamma * sa + max(vec3(0.002), 0.1 * a1));
 	float len = min(hl + 1.0, h2.w);
 	float alpha = 1.0 / len;
 	HistMul = vec4(mix(hm.rgb, m.rgb, alpha), m.a);
@@ -1712,6 +1836,8 @@ void VulkanRTShadows::term()
 	prepPipelineLayout.reset();
 	prepDescSetLayout.reset();
 	prepFailed = false;
+	timingPool.reset();
+	timingFrame = 0;
 	initDone = false;
 	failed = false;
 }
@@ -1993,6 +2119,36 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 {
 	if (extent.width == 0 || extent.height == 0 || !mainBuffer || ctx.verts.empty() || !init() || !initPrep())
 		return;
+	// (VNBA_RT_TIMING=1: GPU time of the whole RT pass, averaged and logged every 120 frames)
+	static const bool timing = getenv("VNBA_RT_TIMING") != nullptr;
+	u32 timingSlot = 0;
+	if (timing)
+	{
+		if (!timingPool)
+			timingPool = getDevice().createQueryPoolUnique(vk::QueryPoolCreateInfo(vk::QueryPoolCreateFlags(), vk::QueryType::eTimestamp, 64));
+		// the pair written 8 frames ago is done by now
+		const u32 old = ((timingFrame + 24) % 32) * 2;
+		if (timingFrame >= 8)
+		{
+			u64 t[2];
+			if (getDevice().getQueryPoolResults(*timingPool, old, 2, sizeof(t), t, sizeof(u64), vk::QueryResultFlagBits::e64) == vk::Result::eSuccess)
+			{
+				const float period = VulkanContext::Instance()->GetPhysicalDevice().getProperties().limits.timestampPeriod;
+				timingSum += (double)(t[1] - t[0]) * period * 1e-6;
+				timingCount++;
+			}
+		}
+		if (timingCount >= 120)
+		{
+			WARN_LOG(RENDERER, "RT timing: frame %u RT pass %.3f ms (avg of %u)", FrameCount, timingSum / timingCount, timingCount);
+			timingSum = 0;
+			timingCount = 0;
+		}
+		timingSlot = (timingFrame % 32) * 2;
+		cmdBuffer.resetQueryPool(*timingPool, timingSlot, 2);
+		cmdBuffer.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *timingPool, timingSlot);
+		timingFrame++;
+	}
 	const RtCamera cam = aot_rt_camera(&ctx);
 	if (!cam.valid)
 		return;
@@ -2231,8 +2387,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const RtRenderDef render = scene != nullptr ? scene->render : RtRenderDef();
 	lightData[7] = render.bodyShadowStrength;
 	lightData[8] = render.bodyConeRadius;
-	// (VNBA_RT_BEAMS_NOVIS: beams without their shadows, for checks; h2.x's sign)
-	if (getenv("VNBA_RT_BEAMS_NOVIS") != nullptr)
+	// (VNBA_RT_BEAMS_NOVIS: beams without their shadows, VNBA_RT_UNDER=0: no shade under casters;
+	// for checks; h2.x's sign)
+	if (getenv("VNBA_RT_BEAMS_NOVIS") != nullptr || (getenv("VNBA_RT_UNDER") != nullptr && atoi(getenv("VNBA_RT_UNDER")) == 0))
 		lightData[8] = -lightData[8];
 	// temporal accumulation: frame index (varies the samples), whether the history can be reused
 	// (the camera's motion is known: no cut, the world was found), the history length cap,
@@ -2241,7 +2398,10 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		const float s = std::max(1.f, std::floor(extent.height / 1080.f + 0.5f));
 		lightData[9] = (float)(frameIndex++ & 0xffff);
 		lightData[10] = viewToPrevValid && histValid ? 1.f : 0.f;
-		lightData[11] = 8.f;
+		// (path traced: longer history, its 1-sample noise needs it)
+		lightData[11] = (aot_rt_effects() & 0x20) ? 16.f : 8.f;
+		// mode: overlay, relight, relight + path traced
+		lightData[30] = (aot_rt_effects() & 0x20) ? 2.f : (aot_rt_effects() & 0x10) ? 1.f : 0.f;
 		for (int r = 0; r < 3; r++)
 			for (int k = 0; k < 4; k++)
 				lightData[16 + r * 4 + k] = viewToPrevView[k][r];
@@ -2845,5 +3005,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	cmdBuffer.endRenderPass();
 
 	flightManager->addToFlight(res.release());
+	if (timing)
+		cmdBuffer.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *timingPool, timingSlot + 1);
 	aot_rt_drawn();
 }

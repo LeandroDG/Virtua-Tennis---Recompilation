@@ -453,6 +453,10 @@ constexpr RtLevel RtLevels[] {
 	{ "sun shadows on the ground and bodies", 0x03 },
 	{ "sun shadows and ambient occlusion", 0x07 },
 	{ "all (shadows, occlusion, bounce light)", 0x0f },
+	// relight: the scene lit by our lights (the game's light divided out), see docs/RT Lighting
+	// Architecture.md; path traced: plus indirect light (bounces)
+	{ "relight (experimental)", 0x1f },
+	{ "path traced (experimental)", 0x3f },
 };
 constexpr int TopLevel = (int)std::size(RtLevels) - 1;
 

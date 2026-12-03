@@ -697,8 +697,10 @@ void main()
 			float t = traceClosest(aoOrigin, dir, bounceRadius);
 			if (t < 0.0)
 				continue;
+			// (the ground: over a longer range, what covers it from above, e.g. the umpire chair's
+			// platform 30 cm up, takes its sky away)
 			if (horizontal == 0.0 || dot(aoOrigin + dir * t - P, n) > minHitHeight)
-				occlusion += max(1.0 - t / aoRadius, 0.0);
+				occlusion += max(1.0 - t / mix(aoRadius, 14.0, horizontal), 0.0);
 			vec3 hitColor;
 			if (pc.fx.w > 0.0 && colorAt(aoOrigin + dir * t, hitColor))
 				bounce += hitColor;
@@ -706,8 +708,15 @@ void main()
 		// (weaker on players and objects: their flat triangles would show)
 		if (mode == 2)
 			eIndirect = indirect / float(RAYS / 2);
+		else if (mode == 1)
+			eIndirect = vec3(amb * (1.0 - min(2.0 * pc.fx.z, 1.0) * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS)));
 		else
-			mul *= 1.0 - pc.fx.z * mix(0.4, 1.0, horizontal) * occlusion / float(RAYS);
+		{
+			// Occlusion takes away the sky's part of the game's light (its ambient level), all of it
+			// on the ground where something covers it, much less on players and objects
+			float ambFrac = pc.misc.z / clamp(pc.misc.z + max(0.0, dot(n, normalize(pc.light.xyz))), pc.misc.z, 1.0);
+			mul *= 1.0 - min(2.0 * pc.fx.z, 1.0) * mix(0.2, ambFrac, horizontal) * occlusion / float(RAYS);
+		}
 		// contact shadow on the ground: what touches it (feet, chair legs, a bag) stays grounded
 		// even when the sun shadow falls elsewhere
 		if (horizontal > 0.0 && pc.fx.z > 0.0)
@@ -737,7 +746,8 @@ void main()
 		vec3 eSun = min(vec3(1.0), eIndirect + vec3(max(0.0, dot(nr, Ls)) * sunVis));
 		const float eGround = min(1.0, amb + max(0.0, dot(UP.xyz, Ls)));
 		vec3 e = eSun * (1.0 - floodShare) + vec3(eGround * floodLight);
-		vec3 ratio = clamp(e / eGame, vec3(0.0), vec3(3.0));
+		// (gain capped at 1.6: walls facing the floodlights would wash out, the 8-bit input bands)
+		vec3 ratio = clamp(e / eGame, vec3(0.0), vec3(1.6));
 		ratio = mix(vec3(1.0), ratio, rw);
 		vec3 colour = texelFetch(colorTex, ivec2(c), 0).rgb;
 		add += colour * max(ratio - 1.0, 0.0);

@@ -138,6 +138,7 @@ void drawModelHook(u32 pc, Sh4Context *ctx)
 	ModelSmoothDraw draw;
 	draw.model = entry.model;
 	memcpy(draw.m, ctx->xf, sizeof(draw.m));
+	draw.addr = model;
 	ta_ctx->rend.modelDraws.push_back(std::move(draw));
 }
 }

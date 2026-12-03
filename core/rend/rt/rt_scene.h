@@ -145,6 +145,9 @@ struct RtSceneDef
 	RtPolyMatch net, netTape;
 	bool bakedShadowsNeedUserClip = false;
 	std::vector<RtPolyMatch> bakedShadows;
+	// translucent polygons whose texture is solid or empty (a wheel's tyre): shadow casters,
+	// alpha-tested (up to 7 textures per frame)
+	std::vector<RtPolyMatch> alphaCasters;
 	RtStageDef defaultStage;
 	std::map<int, RtStageDef> stages;
 

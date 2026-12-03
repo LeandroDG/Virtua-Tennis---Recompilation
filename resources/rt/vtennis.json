@@ -16,6 +16,13 @@
 			"tsp": "2008a45b",
 			"tcw": "c81d1e00"
 		},
+		"alphaCasters": [
+			{
+				"comment": "the umpire chair's wheel tyres",
+				"tsp": "9401a464",
+				"tcw": "c012c000"
+			}
+		],
 		"bakedShadowsNeedUserClip": false,
 		"bakedShadows": [
 			{

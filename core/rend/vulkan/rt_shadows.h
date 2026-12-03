@@ -120,6 +120,9 @@ private:
 	std::vector<u32> netIndices;
 	std::vector<float> netUVs;
 	std::vector<TranslucentRange> trRanges;
+	// alpha-tested casters' textures (slots 1..7; slot 0 is the net's)
+	static constexpr u32 CasterTexSlots = 8;
+	std::vector<Texture *> casterTextures;
 	// Camera motion for temporal reuse: the previous frame's world-to-view matrix (world frame, see
 	// RtCamera::world) and viewToPrevView = previous world-to-view * inverse(current), identity and
 	// invalid across a camera cut or a frame without the world

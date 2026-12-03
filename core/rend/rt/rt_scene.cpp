@@ -185,6 +185,9 @@ std::unique_ptr<RtSceneDef> parse(const std::string& text, const std::string& or
 			if (p.contains("netTape"))
 				scene->netTape = polyMatch(p["netTape"]);
 			scene->bakedShadowsNeedUserClip = value(p, "bakedShadowsNeedUserClip", false);
+			if (p.contains("alphaCasters"))
+				for (const json& b : p["alphaCasters"])
+					scene->alphaCasters.push_back(polyMatch(b));
 			if (p.contains("bakedShadows"))
 				for (const json& b : p["bakedShadows"])
 					scene->bakedShadows.push_back(polyMatch(b));

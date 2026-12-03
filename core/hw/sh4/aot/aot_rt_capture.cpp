@@ -536,6 +536,17 @@ bool aot_rt_is_net_tape(u32 tsp, u32 tcw)
 	return rtEnabled && sc != nullptr && sc->netTape.valid() && sc->netTape.matches(tsp, tcw, RtPolyMatch::Opaque);
 }
 
+bool aot_rt_is_alpha_caster(u32 tsp, u32 tcw)
+{
+	const RtSceneDef *sc = scene.load();
+	if (!rtEnabled || sc == nullptr)
+		return false;
+	for (const RtPolyMatch& m : sc->alphaCasters)
+		if (m.matches(tsp, tcw, RtPolyMatch::Translucent))
+			return true;
+	return false;
+}
+
 const RtSceneDef *aot_rt_scene()
 {
 	return scene.load();

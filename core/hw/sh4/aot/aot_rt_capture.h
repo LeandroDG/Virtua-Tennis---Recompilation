@@ -82,6 +82,8 @@ int aot_rt_hardware();
 bool aot_rt_is_net(u32 tsp, u32 tcw);
 // The polygon (opaque list) is the net's tape: a thin caster traced with the net at full resolution
 bool aot_rt_is_net_tape(u32 tsp, u32 tcw);
+// The polygon (translucent list) is an alpha-tested shadow caster (the scene's alphaCasters)
+bool aot_rt_is_alpha_caster(u32 tsp, u32 tcw);
 // The running game's ray-traced lighting scene (core/rend/rt/rt_scene.h), nullptr if none
 const RtSceneDef *aot_rt_scene();
 // Painted beams dropped from the list being rendered (the stage's media.beamPolys): one entry per

@@ -47,8 +47,9 @@ layout (set = 0, binding = 2) uniform sampler2D mulTex;
 layout (set = 0, binding = 3) uniform sampler2D addTex;
 layout (set = 0, binding = 4) uniform sampler2D colorTex;
 // the net: texture coordinates of its triangles (3 per triangle, geometry 1) and its texture
-layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
-layout (set = 0, binding = 6) uniform sampler2D netTex;
+// per triangle corner of the alpha-tested geometry: texture coordinates, texture slot (0: the net)
+layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec4 netUV[]; };
+layout (set = 0, binding = 6) uniform sampler2D casterTex[8];
 // The lights (one list for every effect, built from the scene config, see rt_scene.h):
 // type (a.w): 0 point, 1 directional, 2 spot, 3 line segment (a.xyz, b.xyz its ends, b.w width,
 // d.x reach, d.y no light closer than that); a.xyz position (directional: direction towards it),
@@ -65,7 +66,9 @@ const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8
 		LIGHT_MEDIA = 32u, LIGHT_SURFACE = 64u;
 // h2.yzw = (frame index, 1: the previous frame's history can be reused, history length cap);
 // prevRow0..2: view space -> the previous frame's view space (camera motion); h7.xy = low-res size,
-// h7.z = mode (0: overlay on the game's lighting, 1: relight, 2: relight + path traced indirect light)
+// h7.z = mode (0: overlay on the game's lighting, 1: relight, 2: relight + path traced indirect light),
+// h7.w = first alpha-tested caster's triangle in the net's geometry (after the net and its tape),
+// h3.w = alpha-tested casters' triangle count
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
 	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; };
 // the previous frame's accumulated layers (temporal pass)
@@ -166,6 +169,29 @@ vec2 lowToFull(vec2 q)
 	return floor((q + 0.5) * pc.misc.x) + 0.5;
 }
 
+// Texture alpha of a caster texture slot (constant indices: no non-uniform indexing needed)
+float casterAlpha(int k, vec2 uv, float lod)
+{
+	switch (k)
+	{
+	case 1: return textureLod(casterTex[1], uv, lod).a;
+	case 2: return textureLod(casterTex[2], uv, lod).a;
+	case 3: return textureLod(casterTex[3], uv, lod).a;
+	case 4: return textureLod(casterTex[4], uv, lod).a;
+	case 5: return textureLod(casterTex[5], uv, lod).a;
+	case 6: return textureLod(casterTex[6], uv, lod).a;
+	case 7: return textureLod(casterTex[7], uv, lod).a;
+	default: return textureLod(casterTex[0], uv, lod).a;
+	}
+}
+
+// Texture coordinates at a candidate hit of the net's geometry
+vec2 candidateUV(rayQueryEXT rq, int prim)
+{
+	vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
+	return netUV[prim * 3].xy * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1].xy * bc.x + netUV[prim * 3 + 2].xy * bc.y;
+}
+
 // Light let through by the net along a ray towards the light (1: no net crossed). Its texture's
 // alpha is the thread (1) or a hole (0), read at the mip level of the footprint (view-space size of
 // a pixel at the receiver). hit: whether the ray crossed the net at all.
@@ -178,16 +204,16 @@ float netTransmission(vec3 origin, vec3 L, float tMax, float footprint, out bool
 	while (rayQueryProceedEXT(rq))
 		if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
 		{
-			hit = true;
 			int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+			if (prim >= int(h7.w))
+				continue;	// an alpha-tested caster (pass 1 has its shadow)
+			hit = true;
 			if (netUV[prim * 3].x > 1e8)
 				transmitted = 0.0;	// the tape
 			else if (pc.misc.y > 0.0)
 			{
-				vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-				vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
 				float lod = log2(max(footprint * pc.misc.y, 1.0));
-				transmitted *= 1.0 - 0.9 * textureLod(netTex, uv, lod).a;
+				transmitted *= 1.0 - 0.9 * casterAlpha(0, candidateUV(rq, prim), lod);
 			}
 			else
 				transmitted *= 0.6;
@@ -198,25 +224,32 @@ float netTransmission(vec3 origin, vec3 L, float tMax, float footprint, out bool
 #if BLUR_PASS == 0
 // Light let through along a ray: 0 if an opaque caster blocks it; with net, times what the net
 // lets through (its alpha-textured mesh, at the footprint's mip level). One query: the net's
-// triangles are non-opaque candidates, an opaque hit ends it.
+// triangles are non-opaque candidates, an opaque hit ends it. The alpha-tested casters (wheels'
+// tyres and such, from the scene config) block where their texture is solid.
 float visibility(vec3 origin, vec3 dir, float tMin, float tMax, bool net, float footprint)
 {
 	rayQueryEXT rq;
-	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (net ? 0u : gl_RayFlagsCullNoOpaqueEXT), 0xFF,
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | (net || h3.w > 0.0 ? 0u : gl_RayFlagsCullNoOpaqueEXT), 0xFF,
 			origin, tMin, dir, tMax);
 	float transmitted = 1.0;
 	while (rayQueryProceedEXT(rq))
 		if (rayQueryGetIntersectionTypeEXT(rq, false) == gl_RayQueryCandidateIntersectionTriangleEXT)
 		{
 			int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, false);
+			if (prim >= int(h7.w))
+			{
+				if (casterAlpha(int(netUV[prim * 3].z), candidateUV(rq, prim), 0.0) >= 0.5)
+					rayQueryConfirmIntersectionEXT(rq);
+				continue;
+			}
+			if (!net)
+				continue;
 			if (netUV[prim * 3].x > 1e8)
 				transmitted = 0.0;	// the tape
 			else if (pc.misc.y > 0.0)
 			{
-				vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, false);
-				vec2 uv = netUV[prim * 3] * (1.0 - bc.x - bc.y) + netUV[prim * 3 + 1] * bc.x + netUV[prim * 3 + 2] * bc.y;
 				float lod = log2(max(footprint * pc.misc.y, 1.0));
-				transmitted *= 1.0 - 0.9 * textureLod(netTex, uv, lod).a;
+				transmitted *= 1.0 - 0.9 * casterAlpha(0, candidateUV(rq, prim), lod);
 			}
 			else
 				transmitted *= 0.6;
@@ -1910,7 +1943,7 @@ bool VulkanRTShadows::init()
 			vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(5, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
-			vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eCombinedImageSampler, CasterTexSlots, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(7, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(8, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(9, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
@@ -1999,7 +2032,7 @@ bool VulkanRTShadows::init()
 				vk::BorderColor::eFloatOpaqueBlack));
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
-			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2 * 8),
+			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2 * (7 + CasterTexSlots)),
 			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2 * 6),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount * 2),
 		};
@@ -2261,6 +2294,31 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		if (aot_rt_is_net_tape(pp.tsp.full, pp.tcw.full))
 			forEachTriangle(ctx, { 0, pp.first, pp.count, true }, addNet);
 	const u32 netTris = (u32)(netIndices.size() / 3);
+	// Alpha-tested casters (the scene config's alphaCasters: translucent polygons whose texture is
+	// solid or empty, like a wheel's tyre): after the net in its geometry, their texture in a slot
+	casterTextures.clear();
+	std::vector<float> casterSlot;	// per triangle
+	for (const TranslucentRange& r : trRanges)
+	{
+		const PolyParam& pp = ctx.global_param_tr[r.poly];
+		if (pp.texture == nullptr || !aot_rt_is_alpha_caster(pp.tsp.full, pp.tcw.full))
+			continue;
+		Texture *t = static_cast<Texture *>(pp.texture);
+		auto it = std::find(casterTextures.begin(), casterTextures.end(), t);
+		if (it == casterTextures.end())
+		{
+			if (casterTextures.size() >= CasterTexSlots - 1)
+				continue;
+			casterTextures.push_back(t);
+			it = casterTextures.end() - 1;
+		}
+		const float slot = (float)(1 + (it - casterTextures.begin()));
+		const size_t before = netIndices.size();
+		forEachTriangle(ctx, r, addNet);
+		casterSlot.resize(casterSlot.size() + (netIndices.size() - before) / 3, slot);
+	}
+	const u32 alphaTris = (u32)(netIndices.size() / 3) - netTris;
+	const u32 netGeomTris = netTris + alphaTris;	// the net's geometry: net, tape, alpha-tested casters
 	// the net's texture coordinates per triangle corner, and its texture
 	Texture *netTexture = nullptr;
 	for (const PolyParam& pp : ctx.global_param_tr)
@@ -2273,9 +2331,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	for (size_t i = 0; i < netIndices.size(); i++)
 	{
 		// (the tape: solid, marked by an out of range coordinate)
-		const bool tape = i >= (size_t)netMeshTris * 3;
+		const bool tape = i >= (size_t)netMeshTris * 3 && i < (size_t)netTris * 3;
+		const bool alpha = i >= (size_t)netTris * 3;
 		netUVs.push_back(tape ? 1e9f : ctx.verts[netIndices[i]].u);
 		netUVs.push_back(tape ? 1e9f : ctx.verts[netIndices[i]].v);
+		netUVs.push_back(alpha ? casterSlot[i / 3 - netTris] : 0.f);
+		netUVs.push_back(0.f);
 	}
 	// the net texture's density: texels per unit
 	float netTexelsPerUnit = 0.f;
@@ -2288,15 +2349,15 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			const glm::vec3 p1 = viewPos(netIndices[t + 1]);
 			const glm::vec3 p2 = viewPos(netIndices[t + 2]);
 			worldArea += glm::length(glm::cross(p1 - p0, p2 - p0));
-			const float *uv = &netUVs[t * 2];
-			uvArea += std::abs((uv[2] - uv[0]) * (uv[5] - uv[1]) - (uv[4] - uv[0]) * (uv[3] - uv[1]))
+			const float *uv = &netUVs[t * 4];
+			uvArea += std::abs((uv[4] - uv[0]) * (uv[9] - uv[1]) - (uv[8] - uv[0]) * (uv[5] - uv[1]))
 					* netTexture->width * netTexture->height;
 		}
 		if (worldArea > 0)
 			netTexelsPerUnit = (float)std::sqrt(uvArea / worldArea);
 	}
 	if (netUVs.empty())
-		netUVs.resize(2);
+		netUVs.resize(4);
 	if (netIndices.empty())
 		netIndices.resize(3);
 
@@ -2415,6 +2476,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		for (int r = 0; r < 3; r++)
 			for (int k = 0; k < 4; k++)
 				lightData[16 + r * 4 + k] = viewToPrevView[k][r];
+		// the alpha-tested casters: where they start in the net's geometry, how many
+		lightData[31] = (float)netTris;
+		lightData[15] = (float)alphaTris;
 		lightData[28] = std::ceil(extent.width / s);
 		lightData[29] = std::ceil(extent.height / s);
 	}
@@ -2783,11 +2847,11 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			vk::AccelerationStructureGeometryKHR(vk::GeometryTypeKHR::eTriangles, triangles, vk::GeometryFlagBitsKHR::eOpaque),
 			vk::AccelerationStructureGeometryKHR(vk::GeometryTypeKHR::eTriangles, netTriangles, vk::GeometryFlagBitsKHR::eNoDuplicateAnyHitInvocation),
 		};
-		const u32 geometryCount = netTris > 0 ? 2 : 1;
+		const u32 geometryCount = netGeomTris > 0 ? 2 : 1;
 		vk::AccelerationStructureBuildGeometryInfoKHR blasInfo(vk::AccelerationStructureTypeKHR::eBottomLevel,
 				vk::BuildAccelerationStructureFlagBitsKHR::ePreferFastBuild, vk::BuildAccelerationStructureModeKHR::eBuild,
 				nullptr, nullptr, geometryCount, blasGeometries.data());
-		const std::array<u32, 2> maxTriCounts = { maxTris, netTris };
+		const std::array<u32, 2> maxTriCounts = { maxTris, netGeomTris };
 		vk::AccelerationStructureBuildSizesInfoKHR blasSizes = device.getAccelerationStructureBuildSizesKHR(
 				vk::AccelerationStructureBuildTypeKHR::eDevice, blasInfo, vk::ArrayProxy<const u32>(geometryCount, maxTriCounts.data()));
 
@@ -2828,7 +2892,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		blasInfo.scratchData.deviceAddress = scratchAddr;
 		const std::array<vk::AccelerationStructureBuildRangeInfoKHR, 2> blasRange = {
 			vk::AccelerationStructureBuildRangeInfoKHR(maxTris, 0, 0, 0),
-			vk::AccelerationStructureBuildRangeInfoKHR(netTris, 0, 0, 0),
+			vk::AccelerationStructureBuildRangeInfoKHR(netGeomTris, 0, 0, 0),
 		};
 		const vk::AccelerationStructureBuildRangeInfoKHR *blasRanges = blasRange.data();
 		cmdBuffer.buildAccelerationStructuresKHR(blasInfo, blasRanges);
@@ -2887,10 +2951,14 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			: depthInfo;
 	vk::DescriptorBufferInfo netUVInfo(*res->netUVs->buffer, 0, VK_WHOLE_SIZE);
 	vk::DescriptorBufferInfo lightsInfo(*res->lights->buffer, 0, VK_WHOLE_SIZE);
-	// without the net's texture, a placeholder (not read)
-	vk::DescriptorImageInfo netTexInfo = netTexture != nullptr
-			? vk::DescriptorImageInfo(*netSampler, netTexture->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal)
-			: depthInfo;
+	// the net's texture and the alpha-tested casters' (slot 0: the net); without one, a placeholder (not read)
+	std::array<vk::DescriptorImageInfo, CasterTexSlots> casterTexInfo;
+	for (u32 k = 0; k < CasterTexSlots; k++)
+	{
+		Texture *t = k == 0 ? netTexture : (k - 1 < casterTextures.size() ? casterTextures[k - 1] : nullptr);
+		casterTexInfo[k] = t != nullptr ? vk::DescriptorImageInfo(*netSampler, t->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal)
+				: depthInfo;
+	}
 	vk::WriteDescriptorSetAccelerationStructureKHR asInfo(*res->tlas);
 	vk::DescriptorBufferInfo positionsInfo(*res->vertices->buffer, 0, VK_WHOLE_SIZE);
 	vk::DescriptorBufferInfo indicesInfo(*res->indices->buffer, 0, VK_WHOLE_SIZE);
@@ -2906,7 +2974,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			vk::WriteDescriptorSet(set, 3, 0, vk::DescriptorType::eCombinedImageSampler, k == 0 ? addInfo : histAddInfo),
 			vk::WriteDescriptorSet(set, 4, 0, vk::DescriptorType::eCombinedImageSampler, colorInfo),
 			vk::WriteDescriptorSet(set, 5, 0, vk::DescriptorType::eStorageBuffer, nullptr, netUVInfo),
-			vk::WriteDescriptorSet(set, 6, 0, vk::DescriptorType::eCombinedImageSampler, netTexInfo),
+			vk::WriteDescriptorSet(set, 6, 0, vk::DescriptorType::eCombinedImageSampler, casterTexInfo),
 			vk::WriteDescriptorSet(set, 7, 0, vk::DescriptorType::eStorageBuffer, nullptr, lightsInfo),
 			vk::WriteDescriptorSet(set, 8, 0, vk::DescriptorType::eCombinedImageSampler, prevMulInfo),
 			vk::WriteDescriptorSet(set, 9, 0, vk::DescriptorType::eCombinedImageSampler, prevAddInfo),

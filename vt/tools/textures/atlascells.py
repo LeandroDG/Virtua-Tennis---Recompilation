@@ -13,6 +13,7 @@ Cell rectangles: VT2 sprite tables read from the program ROM by sprite_tables.py
 atlas_cells.json for atlases only seen at runtime (logged UVs, VT1 fonts etc.).
 """
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -20,12 +21,13 @@ import sys
 import numpy as np
 from PIL import Image
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
 
 # image -> [[x0, y0, x1, y1], ...] cell rectangles in original texels, upright PNG coordinates. Taken from the
 # axis-aligned UV rectangles the game draws with each texture (logged at runtime over the attract of both
 # games; only textures cut on whole texels, nested rectangles dropped). Data, not guesses: atlas_cells.json.
-CELLS = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'atlas_cells.json')))
+CELLS = json.load(open(os.path.join(HERE, 'atlas_cells.json')))
 PAD = 2
 MARGIN_EMPTY = True
 
@@ -52,10 +54,16 @@ def main():
     ap.add_argument('--model', required=True)
     ap.add_argument('--static', help='sprite_tables.py output: rects read from the program ROM (merged with atlas_cells.json)')
     a = ap.parse_args()
-    import upscale
-    desc, model, half = upscale.load(a.model, False)
-    scale = desc.scale
     os.makedirs(a.out, exist_ok=True)
+    # a patched atlas is redone only when one of its inputs changed (prep image, upscale, rects, model)
+    cache_path = os.path.join(a.out, 'cache.json')
+    try:
+        cache = json.load(open(cache_path))
+    except (OSError, ValueError):
+        cache = {}
+    model_id = '%s:%d' % (os.path.basename(a.model), os.path.getsize(a.model))
+    code_id = hashlib.sha256(b''.join(open(os.path.join(HERE, f), 'rb').read() for f in ('atlascells.py', 'upscale.py'))).hexdigest()
+    model = None
     cells_by_image = {k: [list(r) for r in v] for k, v in CELLS.items()}
     if a.static and os.path.exists(a.static):
         for k, rs in json.load(open(a.static))['images'].items():
@@ -74,6 +82,18 @@ def main():
         p = os.path.join(a.prep, key)
         if not os.path.exists(p) or not os.path.exists(os.path.join(a.up, key)):
             continue
+        key_in = hashlib.sha256()
+        for f in (p, os.path.join(a.up, key)):
+            key_in.update(open(f, 'rb').read())
+        key_in.update(json.dumps([sorted(cells), model_id, code_id]).encode())
+        digest = key_in.hexdigest()
+        written.add(key)
+        if cache.get(key) == digest and os.path.exists(os.path.join(a.out, key)):
+            continue
+        if model is None:
+            import upscale
+            desc, model, half = upscale.load(a.model, False)
+            scale = desc.scale
         src = np.asarray(Image.open(p).convert('RGBA'))
         out = np.asarray(Image.open(os.path.join(a.up, key)).convert('RGBA')).copy()
         H0, W0 = src.shape[:2]
@@ -98,10 +118,15 @@ def main():
                     up[..., 3] = 255   # opaque source cell stays opaque
                 out[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = up
         save(out, os.path.join(a.out, key))
-        written.add(key)
+        cache[key] = digest
+        tmp = cache_path + '.tmp'
+        json.dump(cache, open(tmp, 'w'), indent=0, sort_keys=True)
+        os.replace(tmp, cache_path)
     for f in os.listdir(a.out):   # atlases no longer listed (tool update) must not linger
         if f.endswith('.png') and f not in written:
             os.remove(os.path.join(a.out, f))
+            cache.pop(f, None)
+    json.dump({k: v for k, v in cache.items() if k in written}, open(cache_path, 'w'), indent=0, sort_keys=True)
     print(len(written), 'atlases re-upscaled cell by cell into', a.out)
 
 

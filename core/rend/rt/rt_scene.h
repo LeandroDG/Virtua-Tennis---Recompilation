@@ -101,6 +101,19 @@ struct RtMediaDef
 	float core = 4.f;			// light falls off as cone^core from a beam's axis
 	float nearStart = 50.f;		// no haze closer to the camera (fades in up to twice that)
 	std::vector<RtBeamDef> beams;
+	// Beams the game paints (long flat bright strips): each group becomes a beam of light in the air
+	// (its axis and width, from the end where the lamp is) and the painted strips are dropped
+	struct BeamPolys
+	{
+		RtPolyMatch match;
+		bool lampAtTop = false;			// the lamp is at the upper end (floodlights), else the lower (searchlights)
+		bool onlyOffCourt = false;		// only in shots that aren't the court's (the outside shot): on the
+										// court the stage's own beams are used, these are just dropped
+		float minLength = 50.f;			// strips shorter than that are something else
+		float intensity = 1.f;
+		std::array<float, 3> color { 0.7f, 0.85f, 1.f };
+	};
+	std::vector<BeamPolys> beamPolys;
 };
 
 struct RtStageDef

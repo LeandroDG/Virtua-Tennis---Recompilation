@@ -273,8 +273,12 @@ vec3 beams(vec3 dir, float tEnd, float jitter)
 				float cone = pow(smoothstep(cosOut, lights[k].d.w, dot(-Lk, D)), h1.z);
 				if (cone <= 0.001)
 					continue;
+				// (a beam's tip can lie behind its lamp, d.x before it: nothing there, and the shadow ray
+				// stops at the lamp)
+				if (dot(X - A, D) < lights[k].d.x)
+					continue;
 				// what stands in a beam casts a shaft of shadow in the air
-				if (visibility(X, Lk, 0.5, max(d - 10.0, 0.6), false, 1.0) <= 0.0)
+				if (h2.x >= 0.0 && visibility(X, Lk, 0.5, max(d - lights[k].d.x - 10.0, 0.6), false, 1.0) <= 0.0)
 					continue;
 				// Henyey-Greenstein phase (g 0.3: a bit brighter looking into a beam), falloff with
 				// distance; no haze right in front of the camera (a camera inside the beams would see a
@@ -332,11 +336,11 @@ void main()
 	if (w == 0.0 || w > 3000.0)
 	{
 		// the sky and the far background: the beams in front of them
-		AddColor.rgb = beams(normalize(viewAt(c, 1.0)), 1500.0, jitter);
+		AddColor.rgb = beams(normalize(viewAt(c, 1.0)), 5000.0, jitter);
 		return;
 	}
 	vec3 P = viewAt(c, w);
-	const vec3 beamLight = beams(normalize(P), min(length(P), 1500.0), jitter);
+	const vec3 beamLight = beams(normalize(P), min(length(P), 5000.0), jitter);
 	// Normal from the neighbours on the same surface
 	float wr = wAt(c + vec2(1, 0)), wl = wAt(c - vec2(1, 0));
 	float wd = wAt(c + vec2(0, 1)), wu = wAt(c - vec2(0, 1));
@@ -443,7 +447,7 @@ void main()
 		// Players and objects: a much wider cone (soft shadows: their faces' facets would show). On
 		// them only close occluders count (an arm or a racket on the body, ~1.5 m): backdrops (e.g.
 		// the photos behind the player cards) would show far shadows
-		float coneRadius = mix(h2.x, angular, horizontal);
+		float coneRadius = mix(abs(h2.x), angular, horizontal);
 		float tMax = min(mix(15.0, pc.misc.w, horizontal), dist);
 		// the net: traced here (soft, at this resolution), or by pass 2 at full resolution (the sun)
 		const bool net = (flags & LIGHT_NET) != 0u;
@@ -1653,6 +1657,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const RtRenderDef render = scene != nullptr ? scene->render : RtRenderDef();
 	lightData[7] = render.bodyShadowStrength;
 	lightData[8] = render.bodyConeRadius;
+	// (VNBA_RT_BEAMS_NOVIS: beams without their shadows, for checks; h2.x's sign)
+	if (getenv("VNBA_RT_BEAMS_NOVIS") != nullptr)
+		lightData[8] = -lightData[8];
 	// temporal accumulation: frame index (varies the samples), whether the history can be reused
 	// (the camera's motion is known: no cut, the world was found), the history length cap,
 	// view -> previous view, the low-res size
@@ -1750,7 +1757,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	}
 	// Beams in the air: spot lights that only light the medium
 	bool beamsOn = false;
-	if (stage != nullptr && courtFrame && stage->media.density > 0.f && !stage->media.beams.empty())
+	if (stage != nullptr && stage->media.density > 0.f)
 	{
 		const RtMediaDef& media = stage->media;
 		lightData[2] = media.density;
@@ -1759,6 +1766,111 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		lightData[5] = media.nearStart * 2.f + 1.f;
 		lightData[6] = media.core;
 		lightData[12] = media.color[0]; lightData[13] = media.color[1]; lightData[14] = media.color[2];
+		// The beams the game painted (dropped from the frame): strips grouped by definition and
+		// proximity, each group a cone along its long axis from the end where the lamp is, as wide
+		// as the strips (the cone's tip set back so that it is as wide as they are at the lamp)
+		{
+			const auto& strips = aot_rt_painted_beams();
+			std::vector<int> group(strips.size(), -1);
+			std::vector<glm::vec3> centres;
+			std::vector<u32> defs;
+			for (const auto& s : strips)
+			{
+				glm::vec3 c(0.f);
+				for (size_t i = 1; i + 2 < s.size(); i += 3)
+					c += glm::vec3(s[i], s[i + 1], s[i + 2]);
+				centres.push_back(c / (float)(s.size() / 3));
+				defs.push_back((u32)s[0]);
+			}
+			int groups = 0;
+			for (size_t i = 0; i < strips.size(); i++)
+			{
+				if (group[i] >= 0)
+					continue;
+				group[i] = groups;
+				// (flood fill: strips of the same definition whose centres are within 60 units, ~6 m)
+				for (bool grew = true; grew; )
+				{
+					grew = false;
+					for (size_t j = 0; j < strips.size(); j++)
+						if (group[j] < 0 && defs[j] == defs[i])
+							for (size_t k = 0; k < strips.size(); k++)
+								if (group[k] == groups && glm::length(centres[j] - centres[k]) < 60.f)
+								{
+									group[j] = groups;
+									grew = true;
+									break;
+								}
+				}
+				groups++;
+			}
+			// up in view space: the world's y axis, or the estimated one
+			glm::vec3 up = cam.worldValid ? glm::normalize(glm::vec3(cam.world[1], cam.world[4], cam.world[7])) : upDir;
+			if (cam.worldValid && glm::dot(up, upDir) < 0.f && cam.upValid)
+				up = -up;
+			for (int g = 0; g < groups; g++)
+			{
+				std::vector<glm::vec3> pts;
+				u32 defIndex = 0;
+				for (size_t i = 0; i < strips.size(); i++)
+					if (group[i] == g)
+					{
+						defIndex = defs[i];
+						for (size_t k = 1; k + 2 < strips[i].size(); k += 3)
+							pts.emplace_back(strips[i][k], strips[i][k + 1], strips[i][k + 2]);
+					}
+				if (defIndex >= media.beamPolys.size())
+					continue;
+				const RtMediaDef::BeamPolys& def = media.beamPolys[defIndex];
+				if (def.onlyOffCourt && courtFrame)
+					continue;
+				glm::vec3 mean(0.f);
+				for (const glm::vec3& p : pts)
+					mean += p;
+				mean /= (float)pts.size();
+				// long axis: power iteration on the covariance; pointing away from the lamp
+				glm::mat3 cov(0.f);
+				for (const glm::vec3& p : pts)
+					cov += glm::outerProduct(p - mean, p - mean);
+				glm::vec3 axis = up;
+				for (int it = 0; it < 16; it++)
+					axis = glm::normalize(cov * axis + glm::vec3(1e-6f));
+				if ((glm::dot(axis, up) < 0.f) != def.lampAtTop)
+					axis = -axis;
+				float t0 = 1e30f, t1 = -1e30f;
+				for (const glm::vec3& p : pts)
+				{
+					t0 = std::min(t0, glm::dot(p - mean, axis));
+					t1 = std::max(t1, glm::dot(p - mean, axis));
+				}
+				const float length = t1 - t0;
+				if (length < def.minLength)
+					continue;
+				// radius at the lamp end (first 15%) and at the far end (last 15%)
+				float r0 = 0.f, r1 = 0.f;
+				for (const glm::vec3& p : pts)
+				{
+					const float t = glm::dot(p - mean, axis);
+					const float r = glm::length(p - mean - axis * t);
+					if (t - t0 < length * 0.15f)
+						r0 = std::max(r0, r);
+					if (t1 - t < length * 0.15f)
+						r1 = std::max(r1, r);
+				}
+				const float spread = std::max((r1 - r0) / (length * 0.85f), 0.02f);
+				const float half = std::clamp(glm::degrees(std::atan(spread)), 1.5f, 20.f);
+				// the tip behind the lamp, where the cone is a point
+				const float setBack = r0 / std::tan(glm::radians(half));
+				const glm::vec3 apex = mean + axis * (t0 - setBack);
+				const glm::vec3 color = glm::vec3(def.color[0], def.color[1], def.color[2]) * def.intensity;
+				if (getenv("VNBA_RT_LOGBEAMS") != nullptr && FrameCount % 50 == 0)
+					WARN_LOG(RENDERER, "RT painted beam: frame %u def %u apex %.0f %.0f %.0f axis %.2f %.2f %.2f length %.0f r0 %.1f r1 %.1f half %.1f",
+							FrameCount, defIndex, apex.x, apex.y, apex.z, axis.x, axis.y, axis.z, length, r0, r1, half);
+				addLight(2, apex, axis, std::cos(glm::radians(half)), color, Media, setBack, 0.f, 0, std::cos(glm::radians(half * 0.4f)));
+				beamsOn = true;
+			}
+		}
+		if (courtFrame)
 		for (const RtBeamDef& beam : media.beams)
 			forMirrors(beam.mirror, [&](float sx, float sz) {
 				const glm::vec3 apex = worldToView(beam.from, sx, sz);
@@ -1769,8 +1881,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 					addLight(2, apex, axis, std::cos(glm::radians(beam.halfAngle)), glm::vec3(1.f), Media, 0.f, 0.f, 0,
 							std::cos(glm::radians(beam.halfAngle * 0.4f)));
 				}
+				beamsOn = true;
 			});
-		beamsOn = true;
 	}
 	// Glowing lines (the stage's neon bars, rows of lamps): one light per segment
 	if (stage != nullptr && courtFrame && (fxBits & 8))

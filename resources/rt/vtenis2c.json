@@ -440,6 +440,11 @@
 					"what": "light pools painted on the ground in front of the neon bars",
 					"tsp": "9401a45b",
 					"tcw": "d0150300"
+				},
+				{
+					"what": "light pools painted on the court under the players (the floodlights replace them)",
+					"tsp": "24080440",
+					"tcw": "080e0000"
 				}
 			],
 			"media": {
@@ -478,6 +483,35 @@
 								0,
 								60
 							]
+						]
+					}
+				],
+				"beamPolys": [
+					{
+						"what": "the searchlight beams the game paints into the sky in the outside shot of the building",
+						"tsp": "941804c0",
+						"tcw": "080e0000",
+						"lamp": "bottom",
+						"minLength": 150,
+						"intensity": 20,
+						"color": [
+							0.55,
+							0.75,
+							1.0
+						]
+					},
+					{
+						"what": "the floodlight cones the game paints from the corner towers down onto the court",
+						"tsp": "841804c0",
+						"tcw": "080e0000",
+						"lamp": "top",
+						"onlyOffCourt": true,
+						"minLength": 40,
+						"intensity": 20,
+						"color": [
+							1.0,
+							0.95,
+							0.85
 						]
 					}
 				]

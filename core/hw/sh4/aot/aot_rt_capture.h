@@ -16,6 +16,7 @@
 */
 #pragma once
 #include "types.h"
+#include <vector>
 
 struct RtSceneDef;
 
@@ -76,3 +77,7 @@ bool aot_rt_is_net(u32 tsp, u32 tcw);
 bool aot_rt_is_net_tape(u32 tsp, u32 tcw);
 // The running game's ray-traced lighting scene (core/rend/rt/rt_scene.h), nullptr if none
 const RtSceneDef *aot_rt_scene();
+// Painted beams dropped from the list being rendered (the stage's media.beamPolys): one entry per
+// strip, its vertices in view space (x, y, w triples) after the index of the beamPolys definition it
+// matched. Render thread, valid until the next frame.
+const std::vector<std::vector<float>>& aot_rt_painted_beams();

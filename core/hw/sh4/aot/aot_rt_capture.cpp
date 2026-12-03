@@ -285,6 +285,40 @@ bool dropBakedShadows = false;
 // the camera of the list being parsed (render thread)
 RtCamera dropCamera;
 void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
+std::vector<std::vector<float>> paintedBeams;
+
+// A painted beam (the stage's media.beamPolys): a long bright strip. Its vertices are kept in view
+// space for the renderer, which turns them into a beam of light.
+bool takePaintedBeam(const RtMediaDef::BeamPolys& def, u32 defIndex, const Vertex *v, u32 count)
+{
+	if (!dropCamera.valid || count < 3)
+		return false;
+	u32 sum = 0;
+	for (u32 i = 0; i < count; i++)
+		sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
+	if (sum < 64 * 3 * count)
+		return false;
+	std::vector<float> pts { (float)defIndex };
+	float lo[3] = { 1e30f, 1e30f, 1e30f }, hi[3] = { -1e30f, -1e30f, -1e30f };
+	for (u32 i = 0; i < count; i++)
+	{
+		if (!(v[i].z > 0.f))
+			return false;
+		const float w = 1.f / v[i].z;
+		const float p[3] = { (v[i].x - dropCamera.cx) * w / dropCamera.fx, (v[i].y - dropCamera.cy) * w / dropCamera.fy, w };
+		for (int k = 0; k < 3; k++)
+		{
+			pts.push_back(p[k]);
+			lo[k] = std::min(lo[k], p[k]);
+			hi[k] = std::max(hi[k], p[k]);
+		}
+	}
+	const float extent = std::sqrt((hi[0] - lo[0]) * (hi[0] - lo[0]) + (hi[1] - lo[1]) * (hi[1] - lo[1]) + (hi[2] - lo[2]) * (hi[2] - lo[2]));
+	if (extent < def.minLength || hi[2] > 5000.f)
+		return false;
+	paintedBeams.push_back(std::move(pts));
+	return true;
+}
 
 bool dropStrip(const RtPolyMatch& sig, const RtSceneDef *sc, const Vertex *v, u32 count, const PolyParam *pp)
 {
@@ -332,7 +366,11 @@ void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	const int list = RtPolyMatch::Translucent;
 	bool drop = false;
-	for (const RtPolyMatch& sig : sc->stage(dropCamera.stage).drop)
+	const RtStageDef& stage = sc->stage(dropCamera.stage);
+	for (u32 i = 0; i < stage.media.beamPolys.size() && !drop; i++)
+		if (stage.media.beamPolys[i].match.matches(pp->tsp.full, pp->tcw.full, list) && takePaintedBeam(stage.media.beamPolys[i], i, v, count))
+			drop = true;
+	for (const RtPolyMatch& sig : stage.drop)
 		if (sig.matches(pp->tsp.full, pp->tcw.full, list))
 			drop = true;
 	if (!drop)
@@ -385,6 +423,7 @@ void aot_rt_frame(bool rayTracing, const void *key)
 	// (not when the game has no directional light: ray tracing draws no shadows then, keep its own)
 	const RtCamera cam = aot_rt_camera(key);
 	dropCamera = cam;
+	paintedBeams.clear();
 	dropBakedShadows = (rayTracing ? cam.valid && cam.ambient < 0.99f : envList != nullptr) && scene.load() != nullptr;
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)
@@ -473,6 +512,11 @@ bool aot_rt_is_net_tape(u32 tsp, u32 tcw)
 const RtSceneDef *aot_rt_scene()
 {
 	return scene.load();
+}
+
+const std::vector<std::vector<float>>& aot_rt_painted_beams()
+{
+	return paintedBeams;
 }
 
 bool aot_rt_enable(bool enable)

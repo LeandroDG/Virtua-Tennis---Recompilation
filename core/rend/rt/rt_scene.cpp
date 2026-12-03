@@ -134,6 +134,18 @@ RtStageDef stage(const json& j)
 		s.media.color = vec3(m, "color", { 1.f, 1.f, 1.f });
 		s.media.core = value(m, "core", 4.f);
 		s.media.nearStart = value(m, "nearStart", 50.f);
+		if (m.contains("beamPolys"))
+			for (const json& b : m["beamPolys"])
+			{
+				RtMediaDef::BeamPolys d;
+				d.match = polyMatch(b);
+				d.lampAtTop = value<std::string>(b, "lamp", "bottom") == "top";
+				d.onlyOffCourt = value(b, "onlyOffCourt", false);
+				d.minLength = value(b, "minLength", 50.f);
+				d.intensity = value(b, "intensity", 1.f);
+				d.color = vec3(b, "color", { 0.7f, 0.85f, 1.f });
+				s.media.beamPolys.push_back(d);
+			}
 		if (m.contains("beams"))
 			for (const json& b : m["beams"])
 			{

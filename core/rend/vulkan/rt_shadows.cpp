@@ -52,7 +52,8 @@ layout (set = 0, binding = 6) uniform sampler2D netTex;
 // objects, light radius), pos = view-space position and w = share of the ground's light.
 // Beams in the air (from the floodlight towers the game draws): volInfo = (density, cosine of the
 // beams' inner and outer half-angles, samples per beam crossed; density 0: off), volAim.xy = the air's
-// fade-in distance from the camera (start, full), volAim.w = beam
+// fade-in distance from the camera (start, full), volAim.z = core exponent (the light falls off
+// from the beam's axis as cone^z: bright cores, little light at the edges), volAim.w = beam
 // count, beamPos = apex (w: intensity), beamDir = axis.
 // bodyInfo: players and objects: x = cone radius of their shadow rays (soft), y = strength;
 // z = count of glowing triangles (area lights): emitTri[3 i .. 3 i + 2] = corners, w of the first =
@@ -227,8 +228,8 @@ vec3 beams(vec3 dir, float tEnd, float jitter)
 				vec3 toLight = A - X;
 				float d = length(toLight);
 				vec3 Lk = toLight / d;
-				float cone = smoothstep(cosOut, volInfo.y, dot(-Lk, D));
-				if (cone <= 0.0)
+				float cone = pow(smoothstep(cosOut, volInfo.y, dot(-Lk, D)), volAim.z);
+				if (cone <= 0.001)
 					continue;
 				rayQueryEXT rq;
 				rayQueryInitializeEXT(rq, tlas, gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsCullNoOpaqueEXT, 0xFF, X, 0.5, Lk, max(d - 10.0, 0.6));
@@ -1488,6 +1489,10 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		static const float volNear = getenv("VNBA_RT_VOL_NEAR") ? (float)atof(getenv("VNBA_RT_VOL_NEAR")) : 50.f;
 		lightData[24] = volNear;
 		lightData[25] = volNear * 2.f + 1.f;
+		// beam cores: the light falls off as cone^4 from the axis (VNBA_RT_VOL_CORE: the exponent; 1 =
+		// a flat cone, whose wide ends over the court read as a veil)
+		static const float volCore = getenv("VNBA_RT_VOL_CORE") ? (float)atof(getenv("VNBA_RT_VOL_CORE")) : 4.f;
+		lightData[26] = volCore;
 		u32 beamCount = 0;
 		for (int t = 0; t < 4; t++)
 		{

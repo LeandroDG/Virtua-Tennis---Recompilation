@@ -80,6 +80,16 @@ private:
 	std::unique_ptr<FramebufferAttachment> mulImage;
 	std::unique_ptr<FramebufferAttachment> addImage;
 	vk::UniqueFramebuffer shadowFramebuffer;
+	// Temporal accumulation (low resolution): history of the mul and add layers and an aux target
+	// (history length, view depth), ping-pong: the pass reads [histIndex ^ 1] and writes [histIndex]
+	vk::UniqueRenderPass temporalRenderPass;
+	vk::UniquePipeline temporalPipeline;
+	std::unique_ptr<FramebufferAttachment> histMul[2], histAdd[2], histAux[2];
+	vk::UniqueFramebuffer temporalFramebuffer[2];
+	u32 histIndex = 0;
+	bool histValid = false;		// the previous history holds a frame
+	bool histFresh = false;		// just created: undefined layout
+	u32 frameIndex = 0;
 	vk::UniqueSampler sampler;
 	vk::UniqueSampler netSampler;	// repeat, linear
 	vk::UniqueDescriptorPool descPool;

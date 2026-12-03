@@ -62,7 +62,14 @@ layout (set = 0, binding = 6) uniform sampler2D netTex;
 struct Light { vec4 a, b, c, d; };
 const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8u, LIGHT_NET_FULLRES = 16u,
 		LIGHT_MEDIA = 32u, LIGHT_SURFACE = 64u;
-layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3; vec4 emitCol[4]; Light lights[32]; vec4 emitTri[768]; };
+// h2.yzw = (frame index, 1: the previous frame's history can be reused, history length cap);
+// prevRow0..2: view space -> the previous frame's view space (camera motion); h7.xy = low-res size
+layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
+	vec4 emitCol[4]; Light lights[32]; vec4 emitTri[768]; };
+// the previous frame's accumulated layers (temporal pass)
+layout (set = 0, binding = 8) uniform sampler2D prevHistMul;
+layout (set = 0, binding = 9) uniform sampler2D prevHistAdd;
+layout (set = 0, binding = 10) uniform sampler2D prevHistAux;
 
 uint hashU(uint x)
 {
@@ -90,6 +97,10 @@ layout (push_constant) uniform pushBlock
 #if BLUR_PASS == 0
 layout (location = 0) out vec4 MulColor;
 layout (location = 1) out vec4 AddColor;
+#elif BLUR_PASS == 3
+layout (location = 0) out vec4 HistMul;
+layout (location = 1) out vec4 HistAdd;
+layout (location = 2) out vec4 HistAux;
 #else
 layout (location = 0) out vec4 FragColor;
 #endif
@@ -315,7 +326,8 @@ void main()
 	MulColor = vec4(1.0);
 	AddColor = vec4(0.0);
 	const float bayerJitter[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
-	const float jitter = (bayerJitter[(uint(lc.y) & 3u) * 4u + (uint(lc.x) & 3u)] + 0.5) / 16.0;
+	// (varied per frame: the temporal pass averages successive frames' samples)
+	const float jitter = fract((bayerJitter[(uint(lc.y) & 3u) * 4u + (uint(lc.x) & 3u)] + 0.5) / 16.0 + h2.y * 0.618034);
 	if (w == 0.0 || w > 3000.0)
 	{
 		// the sky and the far background: the beams in front of them
@@ -337,10 +349,10 @@ void main()
 	vec3 origin = P + n * (0.3 + 0.002 * w);
 	const float bayer[16] = float[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
 	uvec2 ic = uvec2(lc) & 3u;
-	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0;
+	float rot = 6.2831853 * (bayer[ic.y * 4u + ic.x] + 0.5) / 16.0 + h2.y * 2.3999632;
 	// AO and contact rays: a random rotation per pixel. With the 16 phases of the pattern above, thin
 	// legs were only hit along a few fixed directions: radial streaks on the ground around them
-	float rotAO = 6.2831853 * fract(sin(dot(lc, vec2(12.9898, 78.233))) * 43758.5453);
+	float rotAO = 6.2831853 * fract(sin(dot(lc, vec2(12.9898, 78.233))) * 43758.5453) + h2.y * 2.3999632;
 	// horizontal surfaces: court, ground, seats (none until the up direction is known, e.g. right
 	// after a scene change)
 	float horizontal = 0.0;
@@ -515,7 +527,7 @@ void main()
 	if (emitTris > 0 && pc.fx.w > 0.0)
 	{
 		vec3 eo = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
-		uint seed = hashU(uint(lc.x) * 1973u + uint(lc.y) * 9277u + 26699u);
+		uint seed = hashU(uint(lc.x) * 1973u + uint(lc.y) * 9277u + 26699u + uint(h2.y) * 7919u);
 		const int SAMPLES = 4;
 		int pick[SAMPLES] = int[SAMPLES](-1, -1, -1, -1);
 		float pickW[SAMPLES] = float[SAMPLES](0.0, 0.0, 0.0, 0.0);
@@ -589,6 +601,81 @@ void main()
 	MulColor = vec4(mul, netStrength);
 	// alpha: whether this is a horizontal receiver, for pass 2
 	AddColor = vec4(add + beamLight, horizontal);
+}
+#elif BLUR_PASS == 3
+// Temporal accumulation at low resolution: this frame's noisy layers blended with the previous
+// frame's history, reprojected with the camera's motion (the static world is rigid). History is
+// rejected where the depth doesn't match (disocclusions, moving players) and clamped to the
+// current neighbourhood's range (moving shadows on static ground don't lag). Up to h2.w frames.
+// HistAux = (history length, view depth here).
+void main()
+{
+	ivec2 q = ivec2(gl_FragCoord.xy);
+	vec4 m = texelFetch(mulTex, q, 0), a = texelFetch(addTex, q, 0);
+	vec2 c = lowToFull(vec2(q));
+	float w = wAt(c);
+	HistMul = m;
+	HistAdd = a;
+	HistAux = vec4(1.0, w, 0.0, 0.0);
+	if (w == 0.0 || h2.z == 0.0)
+		return;
+	vec3 P = viewAt(c, w);
+	vec4 P4 = vec4(P, 1.0);
+	vec3 Pp = vec3(dot(prevRow0, P4), dot(prevRow1, P4), dot(prevRow2, P4));
+	if (Pp.z < 1.0)
+		return;
+	vec2 pvr = Pp.xy * pc.proj.xy / Pp.z + pc.proj.zw;
+	vec2 pix = vec2((pvr.x - pc.pixToPvrX.z) / pc.pixToPvrX.x, (pvr.y - pc.pixToPvrY.z) / pc.pixToPvrY.y);
+	vec2 lp = pix / pc.misc.x - 0.5;
+	ivec2 i0 = ivec2(floor(lp));
+	vec2 f = lp - vec2(i0);
+	vec4 hm = vec4(0.0), ha = vec4(0.0);
+	float hl = 0.0, wsum = 0.0;
+	for (int t = 0; t < 4; t++)
+	{
+		ivec2 o = ivec2(t & 1, t >> 1);
+		ivec2 s = i0 + o;
+		if (any(lessThan(s, ivec2(0))) || any(greaterThanEqual(vec2(s), h7.xy)))
+			continue;
+		vec4 aux = texelFetch(prevHistAux, s, 0);
+		if (aux.y == 0.0 || abs(aux.y - Pp.z) > 0.02 * Pp.z + 0.5)
+			continue;
+		float bw = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+		hm += texelFetch(prevHistMul, s, 0) * bw;
+		ha += texelFetch(prevHistAdd, s, 0) * bw;
+		hl += aux.x * bw;
+		wsum += bw;
+	}
+	if (wsum < 0.25)
+		return;
+	hm /= wsum;
+	ha /= wsum;
+	hl /= wsum;
+	// the current 3x3 neighbourhood on the same surface: mean and deviation
+	vec3 m1 = vec3(0.0), m2 = vec3(0.0), a1 = vec3(0.0), a2 = vec3(0.0);
+	float n = 0.0;
+	for (int y = -1; y <= 1; y++)
+		for (int x = -1; x <= 1; x++)
+		{
+			ivec2 s = q + ivec2(x, y);
+			float ws = wAt(lowToFull(vec2(s)));
+			if (ws == 0.0 || abs(ws - w) > 0.02 * w + 0.5)
+				continue;
+			vec3 vm = texelFetch(mulTex, s, 0).rgb, va = texelFetch(addTex, s, 0).rgb;
+			m1 += vm; m2 += vm * vm;
+			a1 += va; a2 += va * va;
+			n += 1.0;
+		}
+	m1 /= n; m2 /= n; a1 /= n; a2 /= n;
+	vec3 sm = sqrt(max(m2 - m1 * m1, 0.0)), sa = sqrt(max(a2 - a1 * a1, 0.0));
+	const float gamma = 1.5;
+	hm.rgb = clamp(hm.rgb, m1 - gamma * sm - 0.01, m1 + gamma * sm + 0.01);
+	ha.rgb = clamp(ha.rgb, a1 - gamma * sa - 0.002, a1 + gamma * sa + 0.002);
+	float len = min(hl + 1.0, h2.w);
+	float alpha = 1.0 / len;
+	HistMul = vec4(mix(hm.rgb, m.rgb, alpha), m.a);
+	HistAdd = vec4(mix(ha.rgb, a.rgb, alpha), a.a);
+	HistAux = vec4(len, w, 0.0, 0.0);
 }
 #else
 // Pass 2: full-res depth-aware upsample over 5x5 low-res pixels, weights (0.5, 1, 1, 1, 0.5) per
@@ -839,6 +926,16 @@ void VulkanRTShadows::term()
 	shadowFramebuffer.reset();
 	mulImage.reset();
 	addImage.reset();
+	for (int i = 0; i < 2; i++)
+	{
+		temporalFramebuffer[i].reset();
+		histMul[i].reset();
+		histAdd[i].reset();
+		histAux[i].reset();
+	}
+	temporalPipeline.reset();
+	temporalRenderPass.reset();
+	histValid = false;
 	shadowPipeline.reset();
 	addPipeline.reset();
 	shadowRenderPass.reset();
@@ -889,8 +986,23 @@ bool VulkanRTShadows::init()
 				vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eFragmentShader,
 				vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eShaderRead);
 		shadowRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), lowAttachments, lowSubpass, shadowDependency));
+		// temporal accumulation: history mul, add, aux (written over the previous frame's reads)
+		std::array<vk::AttachmentDescription, 3> histAttachments = { lowAttachment, lowAttachment, lowAttachment };
+		std::array<vk::AttachmentReference, 3> histReferences = {
+			vk::AttachmentReference(0, vk::ImageLayout::eColorAttachmentOptimal),
+			vk::AttachmentReference(1, vk::ImageLayout::eColorAttachmentOptimal),
+			vk::AttachmentReference(2, vk::ImageLayout::eColorAttachmentOptimal),
+		};
+		vk::SubpassDescription histSubpass(vk::SubpassDescriptionFlags(), vk::PipelineBindPoint::eGraphics, nullptr, histReferences);
+		std::array<vk::SubpassDependency, 2> histDependencies = {
+			vk::SubpassDependency(vk::SubpassExternal, 0,
+					vk::PipelineStageFlagBits::eFragmentShader | vk::PipelineStageFlagBits::eColorAttachmentOutput, vk::PipelineStageFlagBits::eColorAttachmentOutput,
+					vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eColorAttachmentWrite, vk::AccessFlagBits::eColorAttachmentWrite),
+			shadowDependency,
+		};
+		temporalRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), histAttachments, histSubpass, histDependencies));
 
-		std::array<vk::DescriptorSetLayoutBinding, 8> bindings = {
+		std::array<vk::DescriptorSetLayoutBinding, 11> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
@@ -899,6 +1011,9 @@ bool VulkanRTShadows::init()
 			vk::DescriptorSetLayoutBinding(5, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(7, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(8, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(9, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(10, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
@@ -913,7 +1028,9 @@ bool VulkanRTShadows::init()
 				source.substr(0, afterVersion) + "#define BLUR_PASS 1\n" + source.substr(afterVersion));
 		vk::UniqueShaderModule addFs = ShaderCompiler::CompileSpirv14(vk::ShaderStageFlagBits::eFragment,
 				source.substr(0, afterVersion) + "#define BLUR_PASS 2\n" + source.substr(afterVersion));
-		if (!vs || !fs || !shadowFs || !addFs)
+		vk::UniqueShaderModule temporalFs = ShaderCompiler::CompileSpirv14(vk::ShaderStageFlagBits::eFragment,
+				source.substr(0, afterVersion) + "#define BLUR_PASS 3\n" + source.substr(afterVersion));
+		if (!vs || !fs || !shadowFs || !addFs || !temporalFs)
 		{
 			WARN_LOG(RENDERER, "RT shadow shader compilation failed");
 			failed = true;
@@ -960,6 +1077,12 @@ bool VulkanRTShadows::init()
 		createInfo.pColorBlendState = &shadowBlend;
 		createInfo.renderPass = *shadowRenderPass;
 		shadowPipeline = device.createGraphicsPipelineUnique(VulkanContext::Instance()->GetPipelineCache(), createInfo).value;
+		std::array<vk::PipelineColorBlendAttachmentState, 3> noBlends3 = { noBlend, noBlend, noBlend };
+		vk::PipelineColorBlendStateCreateInfo temporalBlend(vk::PipelineColorBlendStateCreateFlags(), false, vk::LogicOp::eNoOp, noBlends3);
+		stages[1].module = *temporalFs;
+		createInfo.pColorBlendState = &temporalBlend;
+		createInfo.renderPass = *temporalRenderPass;
+		temporalPipeline = device.createGraphicsPipelineUnique(VulkanContext::Instance()->GetPipelineCache(), createInfo).value;
 
 		sampler = device.createSamplerUnique(vk::SamplerCreateInfo(vk::SamplerCreateFlags(), vk::Filter::eNearest, vk::Filter::eNearest,
 				vk::SamplerMipmapMode::eNearest, vk::SamplerAddressMode::eClampToEdge, vk::SamplerAddressMode::eClampToEdge,
@@ -971,12 +1094,13 @@ bool VulkanRTShadows::init()
 				vk::BorderColor::eFloatOpaqueBlack));
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
-			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 5),
-			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2),
-			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount),
+			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2 * 8),
+			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2 * 2),
+			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount * 2),
 		};
-		descPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount, poolSizes));
-		std::vector<vk::DescriptorSetLayout> layouts(DescSetCount, *descSetLayout);
+		// two sets per frame: pass 1 + temporal (current layers), pass 2 (accumulated layers)
+		descPool = device.createDescriptorPoolUnique(vk::DescriptorPoolCreateInfo(vk::DescriptorPoolCreateFlags(), DescSetCount * 2, poolSizes));
+		std::vector<vk::DescriptorSetLayout> layouts(DescSetCount * 2, *descSetLayout);
 		descSets = device.allocateDescriptorSets(vk::DescriptorSetAllocateInfo(*descPool, layouts));
 	} catch (const vk::SystemError& e) {
 		WARN_LOG(RENDERER, "RT shadows initialization failed: %s", e.what());
@@ -1004,6 +1128,21 @@ void VulkanRTShadows::createShadowImages(u32 width, u32 height)
 	addImage->Init(width, height, vk::Format::eR16G16B16A16Sfloat, usage, "RT ADD");
 	std::array<vk::ImageView, 2> views = { mulImage->GetImageView(), addImage->GetImageView() };
 	shadowFramebuffer = getDevice().createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(), *shadowRenderPass, views, width, height, 1));
+	for (int i = 0; i < 2; i++)
+	{
+		temporalFramebuffer[i].reset();
+		auto make = [&](std::unique_ptr<FramebufferAttachment>& img, const char *name) {
+			img = std::make_unique<FramebufferAttachment>(VulkanContext::Instance()->GetPhysicalDevice(), getDevice());
+			img->Init(width, height, vk::Format::eR16G16B16A16Sfloat, usage, name);
+		};
+		make(histMul[i], "RT HIST MUL");
+		make(histAdd[i], "RT HIST ADD");
+		make(histAux[i], "RT HIST AUX");
+		std::array<vk::ImageView, 3> hviews = { histMul[i]->GetImageView(), histAdd[i]->GetImageView(), histAux[i]->GetImageView() };
+		temporalFramebuffer[i] = getDevice().createFramebufferUnique(vk::FramebufferCreateInfo(vk::FramebufferCreateFlags(), *temporalRenderPass, hviews, width, height, 1));
+	}
+	histValid = false;
+	histFresh = true;
 }
 
 namespace {
@@ -1041,6 +1180,15 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const RtCamera cam = aot_rt_camera(&ctx);
 	if (!cam.valid)
 		return;
+	// the low-res targets first: a (re)created history is not reused this frame
+	try {
+		const float s0 = std::max(1.f, std::floor(extent.height / 1080.f + 0.5f));
+		createShadowImages((u32)std::ceil(extent.width / s0), (u32)std::ceil(extent.height / s0));
+	} catch (const vk::SystemError& e) {
+		WARN_LOG(RENDERER, "RT image creation failed: %s", e.what());
+		failed = true;
+		return;
+	}
 	// Camera motion since the previous frame, from the world frame (the static world is rigid). A
 	// different world (another scene) or a projection change is a cut: no reuse.
 	{
@@ -1440,7 +1588,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// The light buffer (see the shader's Lights block): header, emitter colours, lights, emitter
 	// triangles
 	enum LightFlags : u32 { Baked = 1, Ground = 2, Bodies = 4, NetTraced = 8, NetFullRes = 16, Media = 32, Surface = 64 };
-	constexpr size_t MaxLights = 32, LightsAt = 32, EmitTrisAt = LightsAt + MaxLights * 16;
+	constexpr size_t MaxLights = 32, EmitColAt = 32, LightsAt = 48, EmitTrisAt = LightsAt + MaxLights * 16;
 	std::vector<float> lightData(EmitTrisAt + 768 * 4);
 	u32 lightCount = 0;
 	auto addLight = [&](u32 type, const glm::vec3& pos, const glm::vec3& axis, float cosOuter, const glm::vec3& color, u32 flags,
@@ -1457,6 +1605,20 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const RtRenderDef render = scene != nullptr ? scene->render : RtRenderDef();
 	lightData[7] = render.bodyShadowStrength;
 	lightData[8] = render.bodyConeRadius;
+	// temporal accumulation: frame index (varies the samples), whether the history can be reused
+	// (the camera's motion is known: no cut, the world was found), the history length cap,
+	// view -> previous view, the low-res size
+	{
+		const float s = std::max(1.f, std::floor(extent.height / 1080.f + 0.5f));
+		lightData[9] = (float)(frameIndex++ & 0xffff);
+		lightData[10] = viewToPrevValid && histValid ? 1.f : 0.f;
+		lightData[11] = 8.f;
+		for (int r = 0; r < 3; r++)
+			for (int k = 0; k < 4; k++)
+				lightData[16 + r * 4 + k] = viewToPrevView[k][r];
+		lightData[28] = std::ceil(extent.width / s);
+		lightData[29] = std::ceil(extent.height / s);
+	}
 	// The court frame (world space): centre on the ground under the net's middle, across = along the
 	// net (world x), along = down the court (world z), up (world y). From the world frame when this
 	// frame's static world is the court's (its origin on the ground): the lights stay when the net
@@ -1569,7 +1731,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		lightData[1] = (float)emitTris.size();
 		for (size_t i = 0; i < emitColors.size(); i++)
 			for (int k = 0; k < 4; k++)
-				lightData[16 + i * 4 + k] = emitColors[i][k];
+				lightData[EmitColAt + i * 4 + k] = emitColors[i][k];
 		for (size_t i = 0; i < emitTris.size(); i++)
 		{
 			const EmitTri& t = emitTris[i];
@@ -1687,11 +1849,19 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 
 	const u32 effects = aot_rt_effects();
 	const bool readsColor = colorImage && (effects & 8) != 0;
-	vk::DescriptorSet descSet = descSets[descIndex];
+	// two sets: pass 1 and the temporal pass read the current layers, pass 2 the accumulated ones
+	vk::DescriptorSet descSet = descSets[descIndex * 2];
+	vk::DescriptorSet descSet2 = descSets[descIndex * 2 + 1];
 	descIndex = (descIndex + 1) % DescSetCount;
+	const u32 cur = histIndex, prev = histIndex ^ 1;
 	vk::DescriptorImageInfo depthInfo(*sampler, depthView, vk::ImageLayout::eDepthStencilReadOnlyOptimal);
 	vk::DescriptorImageInfo mulInfo(*sampler, mulImage->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
 	vk::DescriptorImageInfo addInfo(*sampler, addImage->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+	vk::DescriptorImageInfo histMulInfo(*sampler, histMul[cur]->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+	vk::DescriptorImageInfo histAddInfo(*sampler, histAdd[cur]->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+	vk::DescriptorImageInfo prevMulInfo(*sampler, histMul[prev]->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+	vk::DescriptorImageInfo prevAddInfo(*sampler, histAdd[prev]->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+	vk::DescriptorImageInfo prevAuxInfo(*sampler, histAux[prev]->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
 	// without a readable color, a placeholder (not read: the bounce light is off)
 	vk::DescriptorImageInfo colorInfo = readsColor ? vk::DescriptorImageInfo(*sampler, colorView, vk::ImageLayout::eShaderReadOnlyOptimal)
 			: depthInfo;
@@ -1702,17 +1872,37 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			? vk::DescriptorImageInfo(*netSampler, netTexture->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal)
 			: depthInfo;
 	vk::WriteDescriptorSetAccelerationStructureKHR asInfo(*res->tlas);
-	std::array<vk::WriteDescriptorSet, 8> writes = {
-		vk::WriteDescriptorSet(descSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
-		vk::WriteDescriptorSet(descSet, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
-		vk::WriteDescriptorSet(descSet, 2, 0, vk::DescriptorType::eCombinedImageSampler, mulInfo),
-		vk::WriteDescriptorSet(descSet, 3, 0, vk::DescriptorType::eCombinedImageSampler, addInfo),
-		vk::WriteDescriptorSet(descSet, 4, 0, vk::DescriptorType::eCombinedImageSampler, colorInfo),
-		vk::WriteDescriptorSet(descSet, 5, 0, vk::DescriptorType::eStorageBuffer, nullptr, netUVInfo),
-		vk::WriteDescriptorSet(descSet, 6, 0, vk::DescriptorType::eCombinedImageSampler, netTexInfo),
-		vk::WriteDescriptorSet(descSet, 7, 0, vk::DescriptorType::eStorageBuffer, nullptr, lightsInfo),
-	};
-	device.updateDescriptorSets(writes, nullptr);
+	for (int k = 0; k < 2; k++)
+	{
+		const vk::DescriptorSet set = k == 0 ? descSet : descSet2;
+		std::array<vk::WriteDescriptorSet, 11> writes = {
+			vk::WriteDescriptorSet(set, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
+			vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
+			vk::WriteDescriptorSet(set, 2, 0, vk::DescriptorType::eCombinedImageSampler, k == 0 ? mulInfo : histMulInfo),
+			vk::WriteDescriptorSet(set, 3, 0, vk::DescriptorType::eCombinedImageSampler, k == 0 ? addInfo : histAddInfo),
+			vk::WriteDescriptorSet(set, 4, 0, vk::DescriptorType::eCombinedImageSampler, colorInfo),
+			vk::WriteDescriptorSet(set, 5, 0, vk::DescriptorType::eStorageBuffer, nullptr, netUVInfo),
+			vk::WriteDescriptorSet(set, 6, 0, vk::DescriptorType::eCombinedImageSampler, netTexInfo),
+			vk::WriteDescriptorSet(set, 7, 0, vk::DescriptorType::eStorageBuffer, nullptr, lightsInfo),
+			vk::WriteDescriptorSet(set, 8, 0, vk::DescriptorType::eCombinedImageSampler, prevMulInfo),
+			vk::WriteDescriptorSet(set, 9, 0, vk::DescriptorType::eCombinedImageSampler, prevAddInfo),
+			vk::WriteDescriptorSet(set, 10, 0, vk::DescriptorType::eCombinedImageSampler, prevAuxInfo),
+		};
+		device.updateDescriptorSets(writes, nullptr);
+	}
+	// freshly created history: into a readable layout (its content is not used: histValid is false)
+	if (histFresh)
+	{
+		const vk::ImageSubresourceRange range(vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1);
+		std::vector<vk::ImageMemoryBarrier> barriers;
+		for (int i = 0; i < 2; i++)
+			for (FramebufferAttachment *img : { histMul[i].get(), histAdd[i].get(), histAux[i].get() })
+				barriers.emplace_back(vk::AccessFlags(), vk::AccessFlagBits::eShaderRead, vk::ImageLayout::eUndefined,
+						vk::ImageLayout::eShaderReadOnlyOptimal, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img->GetImage(), range);
+		cmdBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eFragmentShader,
+				vk::DependencyFlags(), nullptr, nullptr, barriers);
+		histFresh = false;
+	}
 
 	// pixel -> PVR screen coordinates
 	const glm::mat4 inv = glm::inverse(viewportMatrix);
@@ -1766,6 +1956,18 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	cmdBuffer.draw(4, 1, 0, 0);
 	cmdBuffer.endRenderPass();
 
+	// Temporal accumulation into the history (low resolution)
+	cmdBuffer.beginRenderPass(vk::RenderPassBeginInfo(*temporalRenderPass, *temporalFramebuffer[cur], vk::Rect2D({ 0, 0 }, { lowW, lowH })), vk::SubpassContents::eInline);
+	cmdBuffer.setViewport(0, vk::Viewport(0.f, 0.f, (float)lowW, (float)lowH, 0.f, 1.f));
+	cmdBuffer.setScissor(0, vk::Rect2D({ 0, 0 }, { lowW, lowH }));
+	cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *temporalPipeline);
+	cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, descSet, nullptr);
+	cmdBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
+	cmdBuffer.draw(4, 1, 0, 0);
+	cmdBuffer.endRenderPass();
+	histIndex ^= 1;
+	histValid = true;
+
 	if (readsColor)
 		cmdBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eFragmentShader, vk::PipelineStageFlagBits::eColorAttachmentOutput,
 				vk::DependencyFlags(), nullptr, nullptr,
@@ -1780,7 +1982,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	cmdBuffer.setViewport(0, vk::Viewport(0.f, 0.f, (float)extent.width, (float)extent.height, 0.f, 1.f));
 	cmdBuffer.setScissor(0, vk::Rect2D({ 0, 0 }, extent));
 	cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, *pipeline);
-	cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, descSet, nullptr);
+	cmdBuffer.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipelineLayout, 0, descSet2, nullptr);
 	cmdBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(pc), &pc);
 	cmdBuffer.draw(4, 1, 0, 0);
 	if (readsColor || beamsOn)

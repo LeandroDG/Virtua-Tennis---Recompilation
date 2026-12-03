@@ -8,25 +8,85 @@
 		"keepBallShadow": false
 	},
 	"polygons": {
-		"net": { "tsp": "9400225b", "tcw": "d011d800" },
-		"netTape": { "tsp": "2008a45b", "tcw": "c81d1e00" },
+		"net": {
+			"tsp": "9400225b",
+			"tcw": "d011d800"
+		},
+		"netTape": {
+			"tsp": "2008a45b",
+			"tcw": "c81d1e00"
+		},
 		"bakedShadowsNeedUserClip": false,
 		"bakedShadows": [
-			{ "tsp": "38880440", "what": "player shadows" },
-			{ "tsp": "3819a4db", "dark": true, "what": "projected shadows of the net posts, umpire chair, chairs and ball boys" },
-			{ "tsp": "3819a4e3", "dark": true },
-			{ "tsp": "381ca4db", "dark": true },
-			{ "tsp": "381da4e3", "dark": true },
-			{ "tsp": "941804c0", "dark": true },
-			{ "tsp": "6c9804c0", "dark": true },
-			{ "tsp": "9411a4db", "dark": true },
-			{ "tsp": "9411a4e4", "dark": true },
-			{ "tsp": "9419a4e4", "dark": true }
+			{
+				"tsp": "38880440",
+				"what": "player shadows"
+			},
+			{
+				"tsp": "3819a4db",
+				"dark": true,
+				"what": "projected shadows of the net posts, umpire chair, chairs and ball boys"
+			},
+			{
+				"tsp": "3819a4e3",
+				"dark": true
+			},
+			{
+				"tsp": "381ca4db",
+				"dark": true
+			},
+			{
+				"tsp": "381da4e3",
+				"dark": true
+			},
+			{
+				"tsp": "941804c0",
+				"dark": true
+			},
+			{
+				"tsp": "6c9804c0",
+				"dark": true
+			},
+			{
+				"tsp": "9411a4db",
+				"dark": true
+			},
+			{
+				"tsp": "9411a4e4",
+				"dark": true
+			},
+			{
+				"tsp": "9419a4e4",
+				"dark": true
+			}
 		]
 	},
 	"stages": {
 		"default": {
 			"sun": "game"
+		}
+	},
+	"indoorCandidate": {
+		"comment": "the indoor court of the player profiles: four baked shadows per player, fitted lights below. Not enabled: no reliable stage id yet (0x0C323D24 is not one: 1 on the indoor court, but 2 and 8 on clay and grass in savestates). Needs detection by the court's own polygons.",
+		"stage": {
+			"name": "indoor",
+			"sun": "bodies",
+			"lights": [
+				{
+					"what": "indoor floodlights, fitted to the game's four baked shadows per player (33 shadows of the attract's player profiles, 4.4 deg median error)",
+					"type": "point",
+					"pos": [
+						182,
+						228,
+						173
+					],
+					"mirror": "xz",
+					"baked": true,
+					"share": 0.25,
+					"radius": 7.5,
+					"shadesBodies": true
+				}
+			]
 		}
 	}
 }

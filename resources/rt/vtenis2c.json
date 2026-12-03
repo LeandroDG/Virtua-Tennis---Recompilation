@@ -4,8 +4,8 @@
 	"stageAddr": "0x0C172FB4",
 	"stageNames": {
 		"0": "clay",
-		"1": "hard",
-		"2": "hard (OPEL)",
+		"1": "green hard court, indoor",
+		"2": "hard court (OPEL banner)",
 		"3": "grass",
 		"4": "Tokyo rooftop final (night)"
 	},
@@ -54,6 +54,26 @@
 	"stages": {
 		"default": {
 			"sun": "game"
+		},
+		"1": {
+			"name": "green hard court, indoor (the attract demo with the ranking table)",
+			"sun": "bodies",
+			"lights": [
+				{
+					"what": "indoor floodlights, fitted to the game's four baked shadows per player (128 shadows of the attract demo, 4.9 deg median error)",
+					"type": "point",
+					"pos": [
+						185,
+						211,
+						188
+					],
+					"mirror": "xz",
+					"baked": true,
+					"share": 0.25,
+					"radius": 7.5,
+					"shadesBodies": true
+				}
+			]
 		},
 		"4": {
 			"frame": "net",

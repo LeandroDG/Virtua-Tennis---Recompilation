@@ -232,6 +232,7 @@ static constexpr Mapping dcButtons_src[] = {
 	{ EMU_BTN_BYPASS_KB, Tnop("Bypass Emulated Keyboard") },
 	{ EMU_BTN_SCREENSHOT, Tnop("Save Screenshot") },
 	{ EMU_BTN_RT_MODE, Tnop("Ray Tracing Mode") },
+	{ EMU_BTN_HDTEXTURES, Tnop("Toggle HD Textures") },
 
 	{ EMU_BTN_NONE, nullptr }
 };
@@ -293,6 +294,7 @@ static constexpr Mapping arcadeButtons_src[] = {
 	{ EMU_BTN_BYPASS_KB, Tnop("Bypass Emulated Keyboard") },
 	{ EMU_BTN_SCREENSHOT, Tnop("Save Screenshot") },
 	{ EMU_BTN_RT_MODE, Tnop("Ray Tracing Mode") },
+	{ EMU_BTN_HDTEXTURES, Tnop("Toggle HD Textures") },
 
 	{ EMU_BTN_NONE, nullptr }
 };

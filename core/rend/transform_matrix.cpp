@@ -301,7 +301,7 @@ void getScaledFramebufferSize(const rend_context& rendCtx, int& width, int& heig
 				height = height * 1024 / rendCtx.scaler_ctl.vscalefactor;
 			if (rendCtx.scaler_ctl.hscale == 1)
 				width /= 2;
-			// High-resolution copy: render at a power-of-two multiple of the native size;
+			// High-resolution copy: render at a whole multiple of the native size;
 			// the renderer box-filters it back down for VRAM and keeps the big one for texture lookups.
 			// Only RGB565 and ARGB4444: in the 1555 formats the alpha bit comes from a constant or a threshold.
 			const u32 packmode = rendCtx.fb_W_CTRL.fb_packmode;
@@ -330,10 +330,11 @@ int getRttUpscale(int width, int height)
 	default:
 		return 1;
 	}
+	// The smallest whole multiple that reaches the internal resolution, so that the effects are as sharp as the rest of the frame
 	constexpr int MaxSize = 4096;
 	int scale = 1;
-	while (scale * 2 * 480 <= config::RenderResolution && std::max(width, height) * scale * 2 <= MaxSize)
-		scale *= 2;
+	while (scale * 480 < config::RenderResolution && std::max(width, height) * (scale + 1) <= MaxSize)
+		scale++;
 	return scale;
 }
 

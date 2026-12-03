@@ -25,6 +25,7 @@ void rend_serialize(Serializer& ser);
 void rend_deserialize(Deserializer& deser);
 static void rend_updatePalette();
 static void rend_updateFogTable();
+static void rend_resetTextureCache();
 
 struct FramebufferInfo
 {
@@ -95,6 +96,7 @@ private:
 			renderer->clearLastFrame = true;
 	}
 	friend void rend_updatePalette();
+	friend void rend_resetTextureCache();
 	friend void rend_updateFogTable();
 };
 
@@ -112,6 +114,10 @@ static inline void rend_updatePalette() {
 static inline void rend_updateFogTable() {
 	if (renderer != nullptr)
 		renderer->updateFogTable = true;
+}
+static inline void rend_resetTextureCache() {
+	if (renderer != nullptr)
+		renderer->resetTextureCache = true;
 }
 
 class RendererException : public FlycastException

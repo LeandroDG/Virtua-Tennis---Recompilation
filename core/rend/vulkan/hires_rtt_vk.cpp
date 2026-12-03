@@ -89,9 +89,7 @@ std::unique_ptr<Texture> HiresRttCache::newImage(TSP tsp, TCW tcw, vk::Extent2D 
 
 void HiresRttCache::downsample(vk::CommandBuffer commandBuffer, vk::Image colorImage, vk::Buffer buffer, u32 width, u32 height, int scale)
 {
-	u32 levels = 1;
-	while ((1 << (levels - 1)) < scale)
-		levels++;
+	const u32 levels = hiresRttMipLevel(scale) + 1;
 	pending = newImage({}, {}, vk::Extent2D(width, height), levels,
 			vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eSampled);
 	vk::Image image = pending->GetImage();

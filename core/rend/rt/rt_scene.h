@@ -80,6 +80,8 @@ struct RtLineLightDef
 	float intensity = 1.f;
 	float width = 5.f;
 	float reach = 60.f;
+	// no light within this distance (the light's own surface: a screen's lamps don't light the screen)
+	float minDistance = 0.f;
 };
 
 // Beams of light in the air (single scattering), each a narrow cone from `from` towards each aim

@@ -190,17 +190,17 @@
 					"reach": 60
 				},
 				{
-					"what": "lamps along the advertising boards behind the far baseline (glow sprites 8409a464/c8159800)",
+					"what": "lamps on top of the advertising boards behind the baselines, middle section (glow sprites 8409a464/c8159800)",
 					"points": [
 						[
-							-210,
-							20,
-							-216
+							-70,
+							18,
+							-209
 						],
 						[
-							210,
-							20,
-							-216
+							70,
+							18,
+							-209
 						]
 					],
 					"color": [
@@ -208,22 +208,22 @@
 						0.92,
 						0.78
 					],
-					"intensity": 3,
+					"intensity": 15,
 					"width": 2,
 					"reach": 70
 				},
 				{
-					"what": "lamps along the advertising boards behind the near baseline",
+					"what": "same, near side",
 					"points": [
 						[
-							-210,
-							20,
-							216
+							-70,
+							18,
+							209
 						],
 						[
-							210,
-							20,
-							216
+							70,
+							18,
+							209
 						]
 					],
 					"color": [
@@ -231,9 +231,207 @@
 						0.92,
 						0.78
 					],
-					"intensity": 3,
+					"intensity": 15,
 					"width": 2,
 					"reach": 70
+				},
+				{
+					"what": "same, outer sections (higher, further back)",
+					"points": [
+						[
+							80,
+							22,
+							-219
+						],
+						[
+							150,
+							22,
+							-219
+						]
+					],
+					"color": [
+						1.0,
+						0.92,
+						0.78
+					],
+					"intensity": 15,
+					"width": 2,
+					"reach": 70
+				},
+				{
+					"what": "same",
+					"points": [
+						[
+							-150,
+							22,
+							-219
+						],
+						[
+							-80,
+							22,
+							-219
+						]
+					],
+					"color": [
+						1.0,
+						0.92,
+						0.78
+					],
+					"intensity": 15,
+					"width": 2,
+					"reach": 70
+				},
+				{
+					"what": "same",
+					"points": [
+						[
+							80,
+							22,
+							219
+						],
+						[
+							150,
+							22,
+							219
+						]
+					],
+					"color": [
+						1.0,
+						0.92,
+						0.78
+					],
+					"intensity": 15,
+					"width": 2,
+					"reach": 70
+				},
+				{
+					"what": "same",
+					"points": [
+						[
+							-150,
+							22,
+							219
+						],
+						[
+							-80,
+							22,
+							219
+						]
+					],
+					"color": [
+						1.0,
+						0.92,
+						0.78
+					],
+					"intensity": 15,
+					"width": 2,
+					"reach": 70
+				},
+				{
+					"what": "lamps framing the big video screen above the far stands (glow sprites 2409a464/c8159800)",
+					"points": [
+						[
+							-55,
+							50,
+							-282
+						],
+						[
+							-55,
+							128,
+							-282
+						],
+						[
+							55,
+							128,
+							-282
+						],
+						[
+							55,
+							50,
+							-282
+						]
+					],
+					"color": [
+						1.0,
+						0.92,
+						0.78
+					],
+					"intensity": 20,
+					"width": 3,
+					"reach": 150,
+					"minDistance": 20
+				},
+				{
+					"what": "the big video screen itself (approximated by three horizontal strips)",
+					"points": [
+						[
+							-48,
+							64,
+							-283
+						],
+						[
+							48,
+							64,
+							-283
+						]
+					],
+					"color": [
+						0.65,
+						0.75,
+						0.9
+					],
+					"intensity": 7.5,
+					"width": 25,
+					"reach": 150,
+					"minDistance": 20
+				},
+				{
+					"what": "",
+					"points": [
+						[
+							-48,
+							89,
+							-283
+						],
+						[
+							48,
+							89,
+							-283
+						]
+					],
+					"color": [
+						0.65,
+						0.75,
+						0.9
+					],
+					"intensity": 7.5,
+					"width": 25,
+					"reach": 150,
+					"minDistance": 20
+				},
+				{
+					"what": "",
+					"points": [
+						[
+							-48,
+							114,
+							-283
+						],
+						[
+							48,
+							114,
+							-283
+						]
+					],
+					"color": [
+						0.65,
+						0.75,
+						0.9
+					],
+					"intensity": 7.5,
+					"width": 25,
+					"reach": 150,
+					"minDistance": 20
 				}
 			],
 			"emitters": [],

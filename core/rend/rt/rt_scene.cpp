@@ -120,6 +120,7 @@ RtStageDef stage(const json& j)
 			d.intensity = value(l, "intensity", 1.f);
 			d.width = value(l, "width", 5.f);
 			d.reach = value(l, "reach", 60.f);
+			d.minDistance = value(l, "minDistance", 0.f);
 			s.lines.push_back(d);
 		}
 	if (j.contains("drop"))

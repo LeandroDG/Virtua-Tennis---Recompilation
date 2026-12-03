@@ -51,7 +51,7 @@ layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
 layout (set = 0, binding = 6) uniform sampler2D netTex;
 // The lights (one list for every effect, built from the scene config, see rt_scene.h):
 // type (a.w): 0 point, 1 directional, 2 spot, 3 line segment (a.xyz, b.xyz its ends, b.w width,
-// d.x reach); a.xyz position (directional: direction towards it),
+// d.x reach, d.y no light closer than that); a.xyz position (directional: direction towards it),
 // b.xyz spot axis, b.w cosine of its outer half-angle, c.rgb colour x intensity, c.w flags,
 // d = (source radius: point = view units, directional = angular; share of the light its shadows
 // remove, < 0: the game's lambert part; shadow rays; cosine of the spot's inner half-angle).
@@ -551,7 +551,7 @@ void main()
 				float ndl = dot(n, toX) / max(d, 1e-4);
 				if (ndl <= 0.0 || d >= reach)
 					continue;
-				float fall = 1.0 - d / reach;
+				float fall = (1.0 - d / reach) * smoothstep(lights[k].d.y, lights[k].d.y * 2.0, d);
 				sum += ndl * fall * fall / (d2 + 400.0);
 			}
 			if (sum <= 0.0)
@@ -1782,7 +1782,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			{
 				const glm::vec3 a = worldToView(line.points[i]), b = worldToView(line.points[(i + 1) % n]);
 				// (a in pos, b in axis with the width; reach in the radius slot)
-				addLight(3, a, b, line.width, color, Surface, line.reach, 0.f, 0, 0.f);
+				addLight(3, a, b, line.width, color, Surface, line.reach, line.minDistance, 0, 0.f);
 			}
 		}
 	lightData[0] = (float)lightCount;

@@ -546,13 +546,10 @@ private:
 	{
 		blockRuns++;
 		aot_cur_block = e.vaddr;
-		if (AOT_UNLIKELY(e.vaddr == aot_hook_pc || e.vaddr == aot_hook_pc2))
-		{
+		// hooked blocks still go through the profiling, verification and timing below
+		const bool hooked = AOT_UNLIKELY(e.vaddr == aot_hook_pc || e.vaddr == aot_hook_pc2);
+		if (hooked)
 			aot_run_pre_hook(e.vaddr, ctx);
-			e.fn(ctx);
-			aot_run_hook(e.vaddr, ctx);
-			return;
-		}
 		if (AOT_UNLIKELY(profOn))
 			profile(e.vaddr);
 		if (AOT_UNLIKELY(verify))
@@ -565,6 +562,8 @@ private:
 		}
 		else
 			e.fn(ctx);
+		if (hooked)
+			aot_run_hook(e.vaddr, ctx);
 	}
 
 	// Page generation for the block at pc (0 = untracked: must hash-check every run)

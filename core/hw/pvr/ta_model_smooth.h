@@ -46,6 +46,7 @@ struct ModelSmoothCache
 		std::vector<s32> triGrid;	// per triangle: its first grid float, -1 for degenerate triangles
 		std::vector<u8> triSmooth;	// per triangle: curved edges (bit e: corner e to e + 1)
 		std::vector<u8> triOpen;	// per triangle: open edges (not shared within the model)
+		std::vector<s32> triPartner;	// per triangle and curved edge: the strip of the other triangle
 	};
 	std::vector<Strip> strips;		// all strips of all meshes, in drawing order
 	int level = 1;
@@ -81,6 +82,6 @@ u64 modelSmoothHash(u32 addr);
 // Render thread, once per TA list: the list's draw calls
 void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws);
 // Render thread, before the index is built: replaces the strips drawn by these calls with the
-// tessellated models
+// tessellated models, in the given poly lists (ranges [firsts, ends)) of one render pass
 void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& draws,
-		std::vector<PolyParam>& polys, int first, int end);
+		std::vector<PolyParam> *const lists[], const int firsts[], const int ends[], int listCount);

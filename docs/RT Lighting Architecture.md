@@ -341,3 +341,11 @@ game's painted blobs); the crowd is relit without shadows; reflections only see 
   tower it only washed the floor out. Tokyo's cone stays at 42 degrees: a narrower one left
   in-bounds floor dark, which read as a missing light. Tokyo's sky level is 0.05 and its haze
   density 0.0004.
+
+### Matte hair (2026-12-03)
+
+Players and objects without a material of their own: dark texels lose our specular, and the sheen
+painted into dark, unsaturated, busy textures (hair: strands vary ~4% between neighbouring pixels,
+cloth in its painted shade <1%) is absorbed, its mid tones pulled towards the darks. Hair and face
+share one polygon and texture, and texture addresses (tcw) depend on which players a match loaded,
+so a per-texture material could not single out hair.

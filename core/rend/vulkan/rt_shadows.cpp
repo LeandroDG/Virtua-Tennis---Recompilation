@@ -783,7 +783,7 @@ void main()
 	// becomes albedo x E + S, albedo = its colour / E_game (linear). See docs/RT Lighting Architecture.md.
 	vec3 E = vec3(0.0), S = vec3(0.0);
 	float rough = 0.6, f0 = 0.035, reflectW = 0.0, reflRough = 0.6, gloss = 0.0;
-	bool emissive = false;
+	bool emissive = false, defaultMat = true;
 	const vec3 V = normalize(-P);
 	const float rw = max(horizontal, min(upright / max(h1.w, 1e-3), 1.0));
 	if (mode >= 1)
@@ -797,6 +797,7 @@ void main()
 		f0 = mat0.y;
 		reflectW = mat0.z;
 		emissive = mat0.w > 0.5;
+		defaultMat = mid <= 0;
 		reflRough = clamp(mid > 0 ? mats[mid * 2 + 1].x : horizontal > 0.5 ? mats[1].x : rough, 0.03, 1.0);
 		// (highlights only on glossy surfaces: on rough ones the game's albedo already holds their
 		// look, a specular lobe there is a grey veil)
@@ -1182,6 +1183,31 @@ void main()
 		float fade = emissive ? 0.0 : rw * (1.0 - smoothstep(mats[33].x, mats[33].y, w));
 		vec3 Rl = mix(vec3(1.0), clamp(E * (1.0 - f0 - 0.05 * gloss) / pow(eGame, 2.2), vec3(0.0), vec3(1.8)), fade);
 		S *= fade;
+		// (players and objects without a material of their own: dark ones absorb, no sheen; hair is
+		// a dark, rough fibre mass, not a grey glossy shell)
+		if (defaultMat && horizontal < 0.5)
+		{
+			float lumA = dot(pow(colour, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722)) / pow(eGame, 2.2);
+			S *= smoothstep(0.03, 0.25, lumA);
+			// (and the sheen painted into dark, unsaturated textures, hair above all, absorbed: their
+			// mid tones pulled down towards the darks; whites and coloured cloth untouched)
+			float cmx = max(colour.r, max(colour.g, colour.b)), cmn = min(colour.r, min(colour.g, colour.b));
+			float sat = (cmx - cmn) / max(cmx, 1e-3);
+			// (only where the texture is busy: hair's strands vary ~4% from pixel to pixel, cloth in its
+			// painted shade is a smooth gradient, <1%)
+			float lc0 = dot(colour, vec3(0.333));
+			float detail = 0.0;
+			for (int q = 0; q < 8; q++)
+			{
+				ivec2 o = ivec2(q < 4 ? (q & 1) * 2 - 1 : 0, q < 4 ? 0 : (q & 1) * 2 - 1) * (1 + (q & 2) / 2);
+				detail += abs(dot(texelFetch(colorTex, ivec2(c) + o, 0).rgb, vec3(0.333)) - lc0);
+			}
+			detail /= 8.0 * max(lc0, 0.05);
+			float wDark = (1.0 - smoothstep(0.22, 0.32, lumA)) * (1.0 - smoothstep(0.25, 0.45, sat))
+					* smoothstep(0.015, 0.035, detail) * fade;
+			float absorbed = min(lumA, 0.04 + 0.22 * max(lumA - 0.04, 0.0)) / max(lumA, 1e-4);
+			Rl *= mix(1.0, absorbed, wDark);
+		}
 		vec3 m = pow(Rl, vec3(1.0 / 2.2));
 		// gain limited on already bright pixels (signs, lit walls: they would wash out)
 		float cmax = max(colour.r, max(colour.g, colour.b));

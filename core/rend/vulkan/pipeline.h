@@ -28,6 +28,15 @@
 #include <array>
 #include <unordered_map>
 
+// Our colour maps over a polygon's texture (texmaps.h), or nullptr
+inline const TexMapTextures *polyColourMaps(const PolyParam& pp)
+{
+	if (!pp.pcw.Texture || pp.texture == nullptr || pp.tcw.PixelFmt == PixelBumpMap)
+		return nullptr;
+	const TexMapTextures *maps = ((const Texture *)pp.texture)->maps;
+	return maps != nullptr && maps->forGameShader() ? maps : nullptr;
+}
+
 class DescriptorSets
 {
 public:
@@ -92,6 +101,18 @@ public:
 				imageInfo = vk::DescriptorImageInfo(samplerManager->GetSampler(poly, punchThrough),
 						((Texture *)poly.texture)->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
 				writeDescriptorSets.emplace_back(perPolyDescSet, 0, 0, vk::DescriptorType::eCombinedImageSampler, imageInfo);
+			}
+			// our maps over the texture (all present: a missing one is a transparent 1x1)
+			vk::DescriptorImageInfo mulInfo, addInfo, matInfo;
+			if (const TexMapTextures *maps = polyColourMaps(poly))
+			{
+				vk::Sampler mapSampler = samplerManager->GetSampler(poly, punchThrough);
+				mulInfo = vk::DescriptorImageInfo(mapSampler, maps->mul->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+				addInfo = vk::DescriptorImageInfo(mapSampler, maps->add->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+				writeDescriptorSets.emplace_back(perPolyDescSet, 4, 0, vk::DescriptorType::eCombinedImageSampler, mulInfo);
+				writeDescriptorSets.emplace_back(perPolyDescSet, 5, 0, vk::DescriptorType::eCombinedImageSampler, addInfo);
+				matInfo = vk::DescriptorImageInfo(mapSampler, maps->mat->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal);
+				writeDescriptorSets.emplace_back(perPolyDescSet, 6, 0, vk::DescriptorType::eCombinedImageSampler, matInfo);
 			}
 
 			vk::DescriptorBufferInfo uniBufferInfo;
@@ -189,8 +210,11 @@ public:
 					vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// fog texture
 					vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// palette texture
 			};
-			std::array<vk::DescriptorSetLayoutBinding, 3> perPolyBindings = {
+			std::array<vk::DescriptorSetLayoutBinding, 6> perPolyBindings = {
 					vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// texture
+					vk::DescriptorSetLayoutBinding(4, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// our multiply map
+					vk::DescriptorSetLayoutBinding(5, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// our add map
+					vk::DescriptorSetLayoutBinding(6, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),// our material map
 					vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex),			// Naomi2 uniforms
 					vk::DescriptorSetLayoutBinding(3, vk::DescriptorType::eUniformBuffer, 1, vk::ShaderStageFlagBits::eVertex),			// Naomi2 lights
 			};
@@ -274,6 +298,7 @@ private:
 		hash |= (u64)(!settings.platform.isNaomi2() && config::NativeDepthInterpolation) << 30;
 		hash |= (u64)(pp->tcw.PixelFmt == PixelBumpMap) << 31;
 		hash |= (u64)dithering << 32;
+		hash |= (u64)(polyColourMaps(*pp) != nullptr) << 33;
 
 		return hash;
 	}

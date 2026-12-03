@@ -31,6 +31,8 @@
 #include <utility>
 #include <vector>
 
+struct TexMapTextures;
+
 void setImageLayout(vk::CommandBuffer const& commandBuffer, vk::Image image, vk::Format format, u32 mipmapLevels, vk::ImageLayout oldImageLayout, vk::ImageLayout newImageLayout);
 
 class Texture final : public BaseTextureCacheData
@@ -53,6 +55,8 @@ public:
 		std::swap(readOnlyImageView, other.readOnlyImageView);
 		std::swap(physicalDevice, other.physicalDevice);
 		std::swap(device, other.device);
+		std::swap(maps, other.maps);
+		std::swap(mapsHash, other.mapsHash);
 	}
 
 	void UploadToGPU(int width, int height, const u8 *data, bool mipmapped, bool mipmapsIncluded = false) override;
@@ -65,6 +69,11 @@ public:
 	bool Force32BitTexture(TextureType type) const override { return !VulkanContext::Instance()->IsFormatSupported(type); }
 	vk::Extent2D getSize() const { return extent; }
 	void deferDeleteResource(FlightManager *manager);
+
+	// our own maps over this texture (see texmaps.h), owned by the TextureCache; mapsHash: the
+	// texture hash they were looked up for
+	const TexMapTextures *maps = nullptr;
+	u32 mapsHash = 0;
 
 private:
 	void Init(u32 width, u32 height, vk::Format format ,u32 dataSize, bool mipmapped, bool mipmapsIncluded);
@@ -183,9 +192,21 @@ private:
 	vk::Device device;
 };
 
+// Our own maps over a game texture (texmaps.h) on the GPU, RGBA8 with mipmaps
+struct TexMapTextures
+{
+	std::unique_ptr<Texture> mul, add, mat, nrm;
+	// the game's shader takes mul, add and mat (all present when one is: missing ones transparent)
+	bool forGameShader() const { return mul || add || mat; }
+};
+
 class TextureCache final : public BaseTextureCache<Texture>
 {
 public:
+	// looks up (and uploads, once per hash) the maps for a texture just updated
+	void attachMaps(Texture *texture, vk::CommandBuffer commandBuffer);
+	void clearMaps() { texMaps.clear(); }
+
 	TextureCache() {
 		Texture::SetDirectXColorOrder(false);
 	}
@@ -249,4 +270,5 @@ private:
 
 	std::vector<std::unordered_set<Texture *>> inFlightTextures;
 	u32 currentIndex = ~0;
+	std::map<u32, std::unique_ptr<TexMapTextures>> texMaps;	// by texture hash (null: none)
 };

@@ -30,6 +30,12 @@ cmrc_add_resources(flycast-resources
         resources/rt/vtenis2c.json			# ray-traced lighting scenes
         resources/rt/vtennis.json)
 
+# our own maps over the games' textures (see core/rend/texmaps.h)
+file(GLOB TEXMAP_FILES ${CMAKE_CURRENT_SOURCE_DIR}/resources/texmaps/*/*.png)
+cmrc_add_resources(flycast-resources
+        WHENCE resources
+        ${TEXMAP_FILES})
+
 cmrc_add_resources(flycast-resources
         fonts/printer_ascii8x16.bin.zip
         fonts/printer_ascii12x24.bin.zip

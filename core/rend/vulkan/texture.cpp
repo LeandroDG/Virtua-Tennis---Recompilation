@@ -19,6 +19,8 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "texture.h"
+#include "rend/texmaps.h"
+#include "rend/CustomTexture.h"
 
 #include <algorithm>
 #include <memory>
@@ -504,4 +506,53 @@ void TextureCache::Cleanup()
 		if (clearTexture(&cache[id]))
 			cache.erase(id);
 	}
+}
+
+void TextureCache::attachMaps(Texture *texture, vk::CommandBuffer commandBuffer)
+{
+	// (the hash is only computed for custom textures: computed here otherwise)
+	if (!custom_texture.enabled())
+		texture->ComputeHash();
+	if (texture->mapsHash == texture->texture_hash && texture->mapsHash != 0)
+		return;
+	texture->mapsHash = texture->texture_hash;
+	texture->maps = nullptr;
+	auto it = texMaps.find(texture->texture_hash);
+	if (it == texMaps.end())
+	{
+		const TexMapSet *set = texmaps_find(texture->texture_hash);
+		std::unique_ptr<TexMapTextures> gpu;
+		if (set != nullptr)
+		{
+			gpu = std::make_unique<TexMapTextures>();
+			auto upload = [&](const TexMapImage& img, std::unique_ptr<Texture>& tex) {
+				if (!img.valid())
+					return;
+				tex = std::make_unique<Texture>();
+				tex->tex_type = TextureType::_8888;
+				tex->SetCommandBuffer(commandBuffer);
+				tex->UploadToGPU(img.w, img.h, img.rgba.data(), true);
+				tex->SetCommandBuffer(nullptr);
+			};
+			upload(set->mul, gpu->mul);
+			upload(set->add, gpu->add);
+			upload(set->mat, gpu->mat);
+			upload(set->nrm, gpu->nrm);
+			// (the game's shader takes mul, add and mat: a missing one is transparent)
+			if (gpu->forGameShader())
+			{
+				static const TexMapImage transparent { 1, 1, { 0, 0, 0, 0 } };
+				if (!gpu->mul)
+					upload(transparent, gpu->mul);
+				if (!gpu->add)
+					upload(transparent, gpu->add);
+				if (!gpu->mat)
+					upload(transparent, gpu->mat);
+			}
+			INFO_LOG(RENDERER, "Texture maps for %08x:%s%s%s%s", texture->texture_hash, gpu->mul ? " mul" : "",
+					gpu->add ? " add" : "", gpu->mat ? " mat" : "", gpu->nrm ? " nrm" : "");
+		}
+		it = texMaps.emplace(texture->texture_hash, std::move(gpu)).first;
+	}
+	texture->maps = it->second.get();
 }

@@ -87,6 +87,13 @@ layout (push_constant) uniform pushBlock
 #if pp_Texture == 1
 layout (set = 1, binding = 0) uniform sampler2D tex;
 #endif
+#if pp_TexMaps == 1
+// our own maps over the texture: multiply (rgb 0.5 = x1, alpha: how much), add (rgb x alpha)
+layout (set = 1, binding = 4) uniform sampler2D texMul;
+layout (set = 1, binding = 5) uniform sampler2D texAdd;
+// material: g = the highlight's scale (0.5 = x1), alpha = how much
+layout (set = 1, binding = 6) uniform sampler2D texMat;
+#endif
 #if pp_FogCtrl != 2
 layout (set = 0, binding = 2) uniform sampler2D fog_table;
 #endif
@@ -219,6 +226,21 @@ void main()
 			#endif
 		#endif
 		
+		#if pp_TexMaps == 1
+		{
+			#if DIV_POS_Z == 1
+				vec2 mapUV = vtx_uv.xy;
+			#else
+				vec2 mapUV = vtx_uv.xy / vtx_uv.z;
+			#endif
+			vec4 mulMap = texture(texMul, mapUV);
+			vec4 addMap = texture(texAdd, mapUV);
+			texcol.rgb = clamp(texcol.rgb * mix(vec3(1.0), mulMap.rgb * 2.0, mulMap.a) + addMap.rgb * addMap.a, 0.0, 1.0);
+			// the game's highlight (its offset colour) scaled by the material's specular
+			vec4 matMap = texture(texMat, mapUV);
+			offset.rgb *= mix(1.0, matMap.g * 2.0, matMap.a);
+		}
+		#endif
 		#if pp_BumpMap == 1
 			float s = PI / 2.0 * (texcol.a * 15.0 * 16.0 + texcol.r * 15.0) / 255.0;
 			float r = 2.0 * PI * (texcol.g * 15.0 * 16.0 + texcol.b * 15.0) / 255.0;
@@ -758,6 +780,7 @@ vk::UniqueShaderModule ShaderManager::compileShader(const FragmentShaderParams& 
 		.addConstant("pp_BumpMap", (int)params.bumpmap)
 		.addConstant("ColorClamping", (int)params.clamping)
 		.addConstant("pp_TriLinear", (int)params.trilinear)
+		.addConstant("pp_TexMaps", (int)params.texMaps)
 		.addConstant("pp_Palette", params.palette)
 		.addConstant("DIV_POS_Z", (int)params.divPosZ)
 		.addConstant("DITHERING", (int)params.dithering)

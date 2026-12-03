@@ -349,3 +349,20 @@ painted into dark, unsaturated, busy textures (hair: strands vary ~4% between ne
 cloth in its painted shade <1%) is absorbed, its mid tones pulled towards the darks. Hair and face
 share one polygon and texture, and texture addresses (tcw) depend on which players a match loaded,
 so a per-texture material could not single out hair.
+
+## Texture maps of our own (2026-12-03)
+
+`core/rend/texmaps.h`: maps laid over the game's textures, found by the texture's content hash
+(the custom textures' one), the game's texture untouched: `<hash>.mul.png` (colour multiplier,
+128 = x1), `<hash>.add.png`, `<hash>.mat.png` (roughness, specular 128 = x1, sheen absorbed) and
+`<hash>.nrm.png` (normals, not used yet), each with alpha = how much. From `VNBA_TEXMAPS`,
+`data/texmaps/<game>/` or the built-in `resources/texmaps/<game>/`.
+
+Vulkan (any level, ray tracing or not): the game's fragment shader multiplies and adds the colour
+maps to the texture and scales the game's own highlight (the offset colour) by the material's
+specular. Bound per polygon at set 1, bindings 4-6.
+
+First maps: the players' hair (`tools/texmaps/hairmaps.py`, from the ROM textures' manifests): hair
+found as what is not the face's skin tone touching the top or the sides (the back of the head on
+the ear textures), its painted sheen flattened (mul) and the game's highlight cut to 1/8 (mat).
+21 textures in VT1, 63 + their hash variants in VT2.

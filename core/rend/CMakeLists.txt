@@ -9,6 +9,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         rt/rt_scene.h
         sorter.cpp
         sorter.h
+        texmaps.cpp
+        texmaps.h
         TexCache.cpp
         TexCache.h
         texconv.cpp

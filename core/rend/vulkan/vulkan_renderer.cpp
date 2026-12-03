@@ -47,6 +47,7 @@ void BaseVulkanRenderer::Term()
 	framebufferDrawer.reset();
 	quadPipeline.reset();
 	textureCache.Clear();
+	textureCache.clearMaps();
 	hiresRttCache.term();
 	fogTexture = nullptr;
 	paletteTexture = nullptr;
@@ -77,8 +78,10 @@ BaseTextureCacheData *BaseVulkanRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 	Texture* tf = textureCache.getTextureCacheData(tsp, tcw, area);
 
 	//update if needed
+	bool updated = false;
 	if (tf->NeedsUpdate())
 	{
+		updated = true;
 		// This kills performance when a frame is skipped and lots of texture updated each frame
 		//if (textureCache.IsInFlight(tf, true))
 		//	textureCache.DestroyLater(tf);
@@ -96,6 +99,9 @@ BaseTextureCacheData *BaseVulkanRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 		tf->CheckCustomTexture();
 	}
 	tf->SetCommandBuffer(nullptr);
+	// our own maps over the game's textures (texmaps.h)
+	if (updated || tf->mapsHash == 0)
+		textureCache.attachMaps(tf, texCommandBuffer);
 	textureCache.SetInFlight(tf);
 
 	return tf;

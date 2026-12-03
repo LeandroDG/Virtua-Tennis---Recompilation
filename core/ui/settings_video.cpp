@@ -314,7 +314,7 @@ void gui_settings_video()
     		}
     		DisabledScope _2(!config::RayTracing);
     		OptionSlider(T("Ray tracing level"), config::RayTracingLevel, 0, aot_rt_level_count() - 1,
-    				T("Each level adds an effect to the previous one: 0 off (the game's own shadows), 1 sun shadows on the ground, 2 also on players and objects, 3 ambient occlusion, 4 bounce light. The Ray Tracing Mode key (F10) cycles them while playing."));
+    				T("Each level adds an effect to the previous one: 0 off (the game's own shadows), 1 sun shadows on the ground, 2 also on players and objects, 3 ambient occlusion, 4 bounce light. The Ray Tracing Mode key (F3) cycles them while playing."));
     		ImGui::SameLine();
     		ImGui::TextDisabled("%s", aot_rt_level_name(config::RayTracingLevel));
     	}

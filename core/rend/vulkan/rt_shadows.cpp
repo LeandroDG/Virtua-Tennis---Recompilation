@@ -147,8 +147,6 @@ vec3 viewAt(vec2 pix, float w)
 // they reproject to the same pixel. Returns true for points on the ground.
 // Raised court lines rise less than GROUND_BAND above the top layer.
 const float GROUND_BAND = 0.08;
-// how high above the court the game's feet and object bases float (shadow rays start above it)
-const float GROUND_LIFT = 0.8;
 bool snapGround(inout vec3 P)
 {
 	if (GROUND.z == 0.0)
@@ -477,16 +475,13 @@ void main()
 	// subtler) are separate receiver classes, each light says which it shades.
 	// (not on flat billboards facing the camera, like the photos behind the player cards)
 	// (subtler: the faces' low-poly shapes show in their shadows, e.g. the chin's on the neck)
-	float upright = pc.light.w * abs(h1.w) * (1.0 - smoothstep(0.998, 0.9995, abs(n.z)));
+	float upright = pc.light.w * h1.w * (1.0 - smoothstep(0.998, 0.9995, abs(n.z)));
 	// Players and objects: close hits are skipped, their low-poly faces near the light's grazing
 	// angle would show their facets
 	const float tMin = mix(0.8, 0.02, horizontal);
 	// Rays leave the ground from just above it (towards the light, they can't hit it again):
 	// a larger gap would detach the shadows from the feet
-	// The game draws feet and object bases floating 2-4 cm above the court (VT1: soles 0.23-0.4 units
-	// up): rays from the ground right next to a sole passed under it, a light gap between the foot
-	// and its shadow. Ground rays start above that height: the shadow reaches the sole.
-	vec3 shadowOrigin = P + n * mix(0.3 + 0.002 * w, h1.w < 0.0 ? 0.03 + 0.0003 * w : GROUND_LIFT + 0.0003 * w, horizontal);
+	vec3 shadowOrigin = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
 	// view-space size of a pixel here: the net's holes average out
 	const float footprint = w * pc.pixToPvrX.x * pc.misc.x / pc.proj.x;
 	bool netFullRes = false;
@@ -2209,9 +2204,6 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	};
 	const RtRenderDef render = scene != nullptr ? scene->render : RtRenderDef();
 	lightData[7] = render.bodyShadowStrength;
-	// (VNBA_RT_GROUND_LIFT=0: ground shadow rays from just above the court, as before; h1.w's sign)
-	if (getenv("VNBA_RT_GROUND_LIFT") != nullptr && atoi(getenv("VNBA_RT_GROUND_LIFT")) == 0)
-		lightData[7] = -lightData[7];
 	lightData[8] = render.bodyConeRadius;
 	// (VNBA_RT_BEAMS_NOVIS: beams without their shadows, for checks; h2.x's sign)
 	if (getenv("VNBA_RT_BEAMS_NOVIS") != nullptr)
@@ -2222,9 +2214,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	{
 		const float s = std::max(1.f, std::floor(extent.height / 1080.f + 0.5f));
 		lightData[9] = (float)(frameIndex++ & 0xffff);
-		// (VNBA_RT_TEMPORAL=0: no history, for comparisons)
-		static const bool temporal = getenv("VNBA_RT_TEMPORAL") == nullptr || atoi(getenv("VNBA_RT_TEMPORAL")) != 0;
-		lightData[10] = viewToPrevValid && histValid && temporal ? 1.f : 0.f;
+		lightData[10] = viewToPrevValid && histValid ? 1.f : 0.f;
 		lightData[11] = 8.f;
 		for (int r = 0; r < 3; r++)
 			for (int k = 0; k < 4; k++)

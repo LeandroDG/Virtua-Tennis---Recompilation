@@ -16,6 +16,13 @@ of RAM for VT2 (1.3 GB for VT1). Without `--model` the
 original textures are installed 1:1, which is a quick way to check that every texture is replaced and the
 game still looks identical.
 
+**From the recompile builder.** The release package ships these scripts in `builder/textures`. When
+`builder/models/4x-UltraSharpV2.safetensors` is present (and `codeformer.pth` for the faces) and a Python 3
+with torch and spandrel is found, `build_game.ps1` / `build_game.sh` run `build_pack.py` for each game at
+the end of the recompile and install into `data/textures`. Otherwise the step is skipped with a hint; the
+game works the same. Measured on an RTX GPU: about 40 minutes for both games from scratch. The upscale is
+cached in `builder/textures_work/<game>` (`up_*`, `cells_*`), so a rebuild only redoes the quick steps.
+
 ## How textures are found
 
 | | VT2 | VT1 |
@@ -45,7 +52,12 @@ so neighbouring textures match again as they do in the original.
 Some fonts pack glyphs edge to edge and the game cuts each glyph with a point-sampled rectangle. Upscaling
 the whole atlas bled each glyph's outline across the cell edge, which showed as a thin line next to the
 neighbouring glyph (VT2 ranking money digits). `atlascells.py` upscales those atlases cell by cell, each
-cell padded with its own edge texels, using the cell rectangles the game actually uses (logged at runtime).
+cell with a 2-texel margin, transparent on the sides where the cell itself is transparent (a glyph is
+upscaled on its own; tiles of an opaque panel keep their edge). The cell-by-cell atlases go to
+`cells_<model>/` and are laid over the whole-atlas result, so the upscale cache is never modified. VT2's sprite rectangles are read from the program ROM by
+`sprite_tables.py` (quad records, {x,y,w,h} tables passed to the sprite setup routine, and one
+{x0,y0,x1,y1} table: 183 images, 1245 rectangles); atlases only seen at runtime (VT1 fonts and others)
+come from logged UVs in `atlas_cells.json`; both lists are merged.
 
 ## Player faces
 
@@ -83,9 +95,10 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `pvrtex.py`: PVR decode, record sizes, Flycast hash
 - `alphaprep.py`: colour bleed under transparent pixels before upscaling; 1-bit alpha re-threshold after
 - `upscale.py`: spandrel super-resolution with tiling and alpha
-- `atlascells.py`: font atlases upscaled cell by cell
+- `atlascells.py`: sprite/font atlases upscaled cell by cell
+- `sprite_tables.py`: VT2 sprite rectangles read from the program ROM
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player face textures
 - `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells
-- `install.py`: hardlinks one `<hash>.png` per hash into `textures/<game id>/`
+- `install.py`: copies one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above

@@ -21,7 +21,7 @@ def prep(src, dst):
 def post(orig, up, dst):
     os.makedirs(dst, exist_ok=True)
     for f in sorted(os.listdir(up)):
-        if not f.endswith('.png'): continue
+        if not f.endswith('.png') or not os.path.exists(os.path.join(orig, f)): continue   # stale file
         o = np.asarray(Image.open(os.path.join(orig, f)).convert('RGBA'))[..., 3]
         u = Image.open(os.path.join(up, f))
         if u.mode == 'RGBA' and set(np.unique(o)) <= {0, 255}:

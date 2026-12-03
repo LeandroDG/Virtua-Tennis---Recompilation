@@ -97,4 +97,35 @@ try {
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Set-Content -Path (Join-Path $dataDir 'vt_games.txt') -Value $games -Encoding ascii
 Remove-Item -Recurse -Force $genDir, $objDir
+
+# 6. Optional: HD texture packs, built from your own ROMs (needs Python 3 with torch, spandrel, numpy, pillow,
+#    scipy, xxhash, opencv-python, and spandrel_extra_arches for the faces; model files in builder\models:
+#    4x-UltraSharpV2.safetensors, optionally codeformer.pth for the player faces). Uses the GPU (CUDA) when
+#    available, otherwise the CPU (much slower). Skipped when any of that is missing.
+$texTools = Join-Path $builder 'textures'
+$model = Join-Path $builder 'models\4x-UltraSharpV2.safetensors'
+$faceModel = Join-Path $builder 'models\codeformer.pth'
+# a Python that has torch + spandrel ('python' may be the Microsoft Store stub): python, then the py launcher
+$py = $null
+$ErrorActionPreference = 'Continue'   # Python writes warnings to stderr: not an error here
+foreach ($c in @(@('python'), @('py', '-3'))) {
+	if (-not (Get-Command $c[0] -ErrorAction SilentlyContinue)) { continue }
+	try { & $c[0] @($c | Select-Object -Skip 1) -c 'import torch, spandrel' 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $py = $c; break } } catch {}
+}
+if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and (Test-Path $model) -and $py) {
+	foreach ($id in $games) {
+		$romZip = if (Test-Path (Join-Path $root "roms\$id.zip")) { Join-Path $root "roms\$id.zip" } else { Join-Path $root "$id.zip" }
+		Say "Generando texturas HD de $id (GPU: ~20 min, CPU: varias horas)..." "Building HD textures for $id (GPU: ~20 min, CPU: several hours)..."
+		$pyArgs = @((Join-Path $texTools 'build_pack.py'), $romZip, '--data', $dataDir, '--model', $model, '--work', (Join-Path $builder "textures_work\$id"))
+		if (Test-Path $faceModel) { $pyArgs += @('--face-model', $faceModel) }
+		$ok = $false
+		try { & $py[0] @(@($py | Select-Object -Skip 1) + $pyArgs); $ok = ($LASTEXITCODE -eq 0) } catch { Write-Host "   $_" -ForegroundColor Yellow }
+		if (-not $ok) { Write-Host "   Texturas HD de ${id}: fallaron, el juego funciona igual. / HD textures for ${id}: failed, the game works anyway." -ForegroundColor Yellow }
+	}
+	Write-Host "   Activa 'Custom Textures' en Video (F10 las alterna). / Turn on 'Custom Textures' in Video settings (F10 toggles them)." -ForegroundColor DarkCyan
+} elseif (Test-Path $texTools) {
+	Write-Host ""
+	Write-Host "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder\models y Python 3 con torch y spandrel (ver builder\textures\README.md)." -ForegroundColor DarkGray
+	Write-Host "   HD textures (optional): needs 4x-UltraSharpV2.safetensors in builder\models and Python 3 with torch and spandrel (see builder\textures\README.md)." -ForegroundColor DarkGray
+}
 Say "¡Listo! Ya puedes ejecutar VirtuaTennis-Recompiled.exe" "Done! You can now run VirtuaTennis-Recompiled.exe"

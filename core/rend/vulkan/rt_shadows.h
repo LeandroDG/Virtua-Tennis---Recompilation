@@ -88,5 +88,7 @@ private:
 	std::vector<float> positions;
 	std::vector<u32> indices;
 	std::vector<float> netUVs;
+	std::vector<float> cornerNormals;
+	std::vector<std::pair<u64, u32>> cornerKeys;
 	std::vector<TranslucentRange> trRanges;
 };

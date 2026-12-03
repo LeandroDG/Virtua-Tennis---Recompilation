@@ -271,8 +271,9 @@ PnPatch stripPatch(const ModelSmoothCache::Strip& strip, u32 k)
 // Decals (shirt logos...) are translucent strips of the same model floating just above the
 // surface. They follow the curved surface under them, else the bulge swallows them.
 constexpr float DecalMaxDistance = 1.5f;	// model units (the logos float ~0.35 above the shirt)
-// faces meeting at a sharper angle keep their edge (VNBA_MODEL_SMOOTH_CREASE)
-constexpr float DefaultCreaseAngle = 75.f;
+// faces meeting at a sharper angle keep their edge (VNBA_MODEL_SMOOTH_CREASE). Off by default: the
+// model's own normals mark its hard edges, and a crease angle kept racket frames polygonal
+constexpr float DefaultCreaseAngle = 180.f;
 // a model whose curved surface moves further than this share of its thickness is drawn as it is
 constexpr float MaxBulgeRatio = 0.4f;
 
@@ -631,9 +632,8 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		bool ok = uses.size() == 2 && !flat;
 		for (const EdgeUse& u : uses)
 			ok = ok && u.na->dot(*uses[0].na) > 0.9995f && u.nb->dot(*uses[0].nb) > 0.9995f;
-		// and the faces meet at a shallow enough angle: low-poly boxes with smoothed normals (the
-		// towel on the bench) would otherwise swell like cushions
-		if (ok)
+		// and, with a crease angle set, the faces meet at a shallow enough angle
+		if (ok && cosCrease > -1.f)
 			ok = uses[0].face.dot(uses[1].face) > cosCrease;
 		smooth[key] = ok;
 		if (ok)
@@ -926,10 +926,11 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 	for (int i = first; i < end; i++)
 	{
 		PolyParam& pp = polys[i];
-		// flat-shaded strips take each triangle's colour from one vertex: splitting them would
-		// change their colours
-		if (pp.count < 3 || !pp.pcw.Gouraud)
+		if (pp.count < 3)
 			continue;
+		// flat-shaded strips take each triangle's colour from its last vertex: every sub-triangle
+		// gets that colour, so the shading stays exactly the original one
+		const bool flatShaded = !pp.pcw.Gouraud;
 		const Vertex v0 = ctx.verts[pp.first];
 		const Vertex vl = ctx.verts[pp.first + pp.count - 1];
 		const Candidate *found = nullptr;
@@ -1041,6 +1042,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			const Vertex& A = ctx.verts[pp.first + i0];
 			const Vertex& B = ctx.verts[pp.first + i1];
 			const Vertex& C = ctx.verts[pp.first + i2];
+			const Vertex& Cl = ctx.verts[pp.first + k + 2];	// the triangle's last vertex
 			grid.resize(gridSize);
 			bool ok = true;
 			for (int r = 0; r <= n && ok; r++)
@@ -1055,6 +1057,11 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 						break;
 					}
 					grid[gi] = lerp3(A, B, C, u, v, w);
+					if (flatShaded)
+					{
+						memcpy(grid[gi].col, Cl.col, 4);
+						memcpy(grid[gi].spc, Cl.spc, 4);
+					}
 					grid[gi].x = p.x;
 					grid[gi].y = p.y;
 					grid[gi].z = p.z;

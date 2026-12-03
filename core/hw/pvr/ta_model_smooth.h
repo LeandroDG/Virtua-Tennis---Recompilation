@@ -63,6 +63,7 @@ struct ModelSmoothDraw
 {
 	std::shared_ptr<const ModelSmoothCache> model;
 	float m[16];
+	u32 addr = 0;	// guest address of the model (debugging)
 };
 
 // Builds the cache of the NAOMI library model at guest address addr, nullptr if not a supported model.

@@ -486,6 +486,29 @@ void main()
 	const float footprint = w * pc.pixToPvrX.x * pc.misc.x / pc.proj.x;
 	bool netFullRes = false;
 	float lost = 0.0;
+	// Under a caster: the game draws feet and object bases floating 2-4 cm above the court, and the
+	// ground the camera sees just below a shoe's silhouette lies under it, lit from the side by
+	// rays passing under the sole: a light band between the foot and its shadow. Ground points with
+	// a caster right above them (a short ray straight up, jittered in a small cone: soft edge) are
+	// in its shadow for every light; fades out as the caster rises (5 to 12 cm).
+	float under = 0.0;
+	if (onGround && horizontal > 0.0)
+	{
+		vec3 t1u = normalize(abs(UP.x) < 0.9 ? cross(UP.xyz, vec3(1, 0, 0)) : cross(UP.xyz, vec3(0, 1, 0)));
+		vec3 t2u = cross(UP.xyz, t1u);
+		vec3 du = normalize(UP.xyz + (t1u * cos(rot) + t2u * sin(rot)) * 0.25 * sqrt(jitter));
+		rayQueryEXT rqu;
+		rayQueryInitializeEXT(rqu, tlas, gl_RayFlagsCullNoOpaqueEXT, 0xFF, P + UP.xyz * 0.02, 0.0, du, 1.2);
+		while (rayQueryProceedEXT(rqu))
+			;
+		if (rayQueryGetIntersectionTypeEXT(rqu, true) != gl_RayQueryCommittedIntersectionNoneEXT)
+		{
+			float t = rayQueryGetIntersectionTEXT(rqu, true);
+			// (not what barely rises from the ground: raised court lines)
+			if (t * dot(du, UP.xyz) > GROUND_BAND)
+				under = 1.0 - smoothstep(0.5, 1.2, t);
+		}
+	}
 	for (int k = 0; k < int(h0.x); k++)
 	{
 		const uint flags = uint(lights[k].c.w);
@@ -528,6 +551,7 @@ void main()
 		float blocked = blockedFraction(origin, Lk, coneRadius, tMin, tMax, int(lights[k].d.z), rot + float(k) * 1.618, net, footprint);
 		// (fading out towards the game's own terminator, where the faces' normals vary the most)
 		float fade = mix(smoothstep(0.05, 0.35, ndl), 1.0, horizontal);
+		blocked = max(blocked, under * horizontal);
 		lost += share * receiver * fade * blocked;
 		// pass 2 traces the net again at full resolution where this light's rays crossed it (its
 		// mesh is finer than these pixels). Alpha: the shadow's strength there, 0 elsewhere.
@@ -765,7 +789,9 @@ void main()
 		if (any(lessThan(s, ivec2(0))) || any(greaterThanEqual(vec2(s), h7.xy)))
 			continue;
 		vec4 aux = texelFetch(prevHistAux, s, 0);
-		if (aux.y == 0.0 || abs(aux.y - Pp.z) > 0.02 * Pp.z + 0.5)
+		// (same depth and the same class: ground or not, AddColor's alpha; in close-ups the depth
+		// margin spans a shoe and the ground next to it)
+		if (aux.y == 0.0 || abs(aux.y - Pp.z) > 0.02 * Pp.z + 0.5 || abs(texelFetch(prevHistAdd, s, 0).a - a.a) > 0.5)
 			continue;
 		float bw = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
 		hm += texelFetch(prevHistMul, s, 0) * bw;
@@ -786,7 +812,7 @@ void main()
 		{
 			ivec2 s = q + ivec2(x, y);
 			float ws = wAt(lowToFull(vec2(s)));
-			if (ws == 0.0 || abs(ws - w) > 0.02 * w + 0.5)
+			if (ws == 0.0 || abs(ws - w) > 0.02 * w + 0.5 || abs(texelFetch(addTex, s, 0).a - a.a) > 0.5)
 				continue;
 			vec3 vm = texelFetch(mulTex, s, 0).rgb, va = texelFetch(addTex, s, 0).rgb;
 			m1 += vm; m2 += vm * vm;

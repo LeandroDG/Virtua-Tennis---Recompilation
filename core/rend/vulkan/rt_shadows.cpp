@@ -70,7 +70,7 @@ const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8
 // h7.w = first alpha-tested caster's triangle in the net's geometry (after the net and its tape),
 // h3.w = alpha-tested casters' triangle count
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
-	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; vec4 mats[35]; };
+	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; vec4 mats[36]; };
 // the opaque polygons' index ranges (triangle slots from triPrefix; pad0: material, see mats)
 struct CasterRange { uint first; uint count; uint idxPrefix; uint triPrefix; uint flags; uint mat; uint pad1; uint pad2; };
 layout (set = 0, binding = 15, std430) readonly buffer CasterRanges { CasterRange cranges[]; };
@@ -78,6 +78,10 @@ layout (set = 0, binding = 15, std430) readonly buffer CasterRanges { CasterRang
 layout (set = 0, binding = 8) uniform sampler2D prevHistMul;
 layout (set = 0, binding = 9) uniform sampler2D prevHistAdd;
 layout (set = 0, binding = 10) uniform sampler2D prevHistAux;
+// our material maps under each pixel (rend/texmaps.h, rt_materials.cpp): matTex = (roughness,
+// specular 0.5 = x1, sheen absorbed, coverage), nrmTex = (view-space normal * 0.5 + 0.5, coverage)
+layout (set = 0, binding = 16) uniform sampler2D matTex;
+layout (set = 0, binding = 17) uniform sampler2D nrmTex;
 
 uint hashU(uint x)
 {
@@ -783,6 +787,9 @@ void main()
 	// becomes albedo x E + S, albedo = its colour / E_game (linear). See docs/RT Lighting Architecture.md.
 	vec3 E = vec3(0.0), S = vec3(0.0);
 	float rough = 0.6, f0 = 0.035, reflectW = 0.0, reflRough = 0.6, gloss = 0.0;
+	// our mat map under the pixel and the normal our lights use (see below)
+	vec4 texMat = vec4(0.0);
+	vec3 nl = nr;
 	bool emissive = false, defaultMat = true;
 	const vec3 V = normalize(-P);
 	const float rw = max(horizontal, min(upright / max(h1.w, 1e-3), 1.0));
@@ -799,6 +806,21 @@ void main()
 		emissive = mat0.w > 0.5;
 		defaultMat = mid <= 0;
 		reflRough = clamp(mid > 0 ? mats[mid * 2 + 1].x : horizontal > 0.5 ? mats[1].x : rough, 0.03, 1.0);
+		// our maps over the textures (rend/texmaps.h, rt_materials.cpp; mats[35].x: available): the mat
+		// map's roughness and specular scale, the nrm map's normal for our lights only (E_game keeps
+		// the game's normal: the relief shows as our light on it, unshadowed it isn't a gain or a loss)
+		if (mats[35].x > 0.5)
+		{
+			texMat = texelFetch(matTex, ivec2(c), 0);
+			if (texMat.a > 0.0)
+			{
+				rough = mix(rough, clamp(texMat.r, 0.05, 1.0), texMat.a);
+				f0 *= mix(1.0, texMat.g * 2.0, texMat.a);
+			}
+			vec4 texNrm = texelFetch(nrmTex, ivec2(c), 0);
+			if (texNrm.a > 0.0)
+				nl = normalize(mix(nr, normalize(texNrm.xyz * 2.0 - 1.0), texNrm.a));
+		}
 		// (highlights only on glossy surfaces: on rough ones the game's albedo already holds their
 		// look, a specular lobe there is a grey veil)
 		gloss = 1.0 - smoothstep(0.35, 0.7, rough);
@@ -806,7 +828,7 @@ void main()
 		vec3 origin = smoothOK && horizontal == 0.0 ? smoothOrigin + ns * (0.05 + 0.0005 * w) : shadowOrigin;
 		// the sun
 		const vec3 sunC = mats[31].rgb;
-		float ndlS = dot(nr, Ls);
+		float ndlS = dot(nl, Ls);
 		if (ndlS > 0.0 && sunC.r + sunC.g + sunC.b > 0.0)
 		{
 			// (relight: shadows from anything, at any distance, on every surface)
@@ -815,7 +837,7 @@ void main()
 				blockedS = max(blockedS, blockedFraction(origin, Ls, 0.012, 15.0, pc.misc.w, 1, rot + 0.7, true, footprint) * VNBA_FAR_BODY);
 			sunVis = 1.0 - max(blockedS, under * horizontal);
 			E += sunC * ndlS * sunVis;
-			S += sunC * (sunVis * gloss) * specGGX(nr, V, Ls, a, f0);
+			S += sunC * (sunVis * gloss) * specGGX(nl, V, Ls, a, f0);
 		}
 		// the stage's lights (floodlights): inverse square, their cone, soft shadows
 		for (int k = 0; k < int(h0.x); k++)
@@ -829,7 +851,7 @@ void main()
 			vec3 toLight = lights[k].a.xyz - shadowOrigin;
 			float dist = length(toLight);
 			vec3 Lk = toLight / dist;
-			float ndl = dot(nr, Lk);
+			float ndl = dot(nl, Lk);
 			if (ndl <= 0.0)
 				continue;
 			float cone = lights[k].b.w > -1.0 ? smoothstep(lights[k].b.w, lights[k].d.w, dot(-Lk, lights[k].b.xyz)) : 1.0;
@@ -846,7 +868,7 @@ void main()
 			vec3 Ek = Ik * (cone * (1.0 - blocked) * lightAtt(k, dist * dist));
 			E += Ek * ndl;
 			// (the source's size widens its highlight)
-			S += Ek * gloss * specGGX(nr, V, Lk, max(a, min(r / dist, 0.5)), f0);
+			S += Ek * gloss * specGGX(nl, V, Lk, max(a, min(r / dist, 0.5)), f0);
 		}
 	}
 	else
@@ -1185,7 +1207,14 @@ void main()
 		S *= fade;
 		// (players and objects without a material of their own: dark ones absorb, no sheen; hair is
 		// a dark, rough fibre mass, not a grey glossy shell)
-		if (defaultMat && horizontal < 0.5)
+		if (texMat.a > 0.0)
+		{
+			// our mat map: its sheen absorbed (b), the painted light pulled towards the darks
+			float lumA = dot(pow(colour, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722)) / pow(eGame, 2.2);
+			float absorbed = min(lumA, 0.04 + 0.22 * max(lumA - 0.04, 0.0)) / max(lumA, 1e-4);
+			Rl *= mix(1.0, absorbed, texMat.b * texMat.a * fade);
+		}
+		else if (defaultMat && horizontal < 0.5)
 		{
 			float lumA = dot(pow(colour, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722)) / pow(eGame, 2.2);
 			S *= smoothstep(0.03, 0.25, lumA);
@@ -1229,11 +1258,12 @@ void main()
 		vec3 kd = clamp(T / max(base, vec3(1e-4)), vec3(0.0), vec3(1.0));
 		mul *= min(m, vec3(1.0)) * kd;
 		add += colour * max(m - 1.0, 0.0) * kd + max(T - base, vec3(0.0));
-		// (VNBA_RT_RELIGHTDBG: 1 = E / E_game as grey (0.5 = 1), 2 = S, 3 = material id)
+		// (VNBA_RT_RELIGHTDBG: 1 = E / E_game as grey (0.5 = 1), 2 = S, 3 = material id, 4 = sun, 5 = our
+		// mat map, 6 = the normal our lights use)
 		if (mats[33].z > 0.5)
 		{
 			mul = vec3(0.0);
-			add = mats[33].z > 3.5 ? vec3(sunVis, min(mats[31].g, 1.0), max(dot(nr, Ls), 0.0)) : mats[33].z < 1.5 ? vec3(Rl * 0.5) : mats[33].z < 2.5 ? S : vec3(fract(float(materialAt(P)) * 0.37), fract(float(materialAt(P)) * 0.61), emissive ? 1.0 : 0.0);
+			add = mats[33].z > 5.5 ? nl * 0.5 + 0.5 : mats[33].z > 4.5 ? texMat.rgb * texMat.a : mats[33].z > 3.5 ? vec3(sunVis, min(mats[31].g, 1.0), max(dot(nr, Ls), 0.0)) : mats[33].z < 1.5 ? vec3(Rl * 0.5) : mats[33].z < 2.5 ? S : vec3(fract(float(materialAt(P)) * 0.37), fract(float(materialAt(P)) * 0.61), emissive ? 1.0 : 0.0);
 		}
 	}
 
@@ -2182,6 +2212,7 @@ std::vector<bool> VulkanRTShadows::groundDecals(const rend_context& ctx, const s
 
 void VulkanRTShadows::term()
 {
+	termMaterialPass();
 	shadowFramebuffer.reset();
 	mulImage.reset();
 	addImage.reset();
@@ -2269,7 +2300,7 @@ bool VulkanRTShadows::init()
 		};
 		temporalRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), histAttachments, histSubpass, histDependencies));
 
-		std::array<vk::DescriptorSetLayoutBinding, 16> bindings = {
+		std::array<vk::DescriptorSetLayoutBinding, 18> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
@@ -2286,6 +2317,8 @@ bool VulkanRTShadows::init()
 			vk::DescriptorSetLayoutBinding(13, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(14, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(15, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(16, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(17, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
@@ -2366,7 +2399,7 @@ bool VulkanRTShadows::init()
 				vk::BorderColor::eFloatOpaqueBlack));
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
-			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2 * (7 + CasterTexSlots)),
+			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2 * (9 + CasterTexSlots)),
 			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2 * 7),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount * 2),
 		};
@@ -2491,8 +2524,8 @@ bool VulkanRTShadows::initPrep()
 }
 
 void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, vk::ImageView colorView, vk::ImageView depthView,
-		const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager,
-		vk::Buffer mainBuffer, vk::DeviceSize indexOffset)
+		const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, const glm::mat4& ndcMatrix,
+		FlightManager *flightManager, vk::Buffer mainBuffer, vk::DeviceSize indexOffset)
 {
 	if (extent.width == 0 || extent.height == 0 || !mainBuffer || ctx.verts.empty() || !init() || !initPrep())
 		return;
@@ -2795,7 +2828,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	enum LightFlags : u32 { Baked = 1, Ground = 2, Bodies = 4, NetTraced = 8, NetFullRes = 16, Media = 32, Surface = 64 };
 	constexpr size_t MaxLights = 64, EmitColAt = 32, LightsAt = 48, EmitTrisAt = LightsAt + MaxLights * 16,
 			MatsAt = EmitTrisAt + 768 * 4;
-	std::vector<float> lightData(MatsAt + 35 * 4);
+	std::vector<float> lightData(MatsAt + 36 * 4);
+	// mats[35].x: our material maps under each pixel (rt_materials.cpp) are there
+	lightData[MatsAt + 35 * 4] = initMaterialPass() ? 1.f : 0.f;
 	// materials: 0 the ground's, k the stage's polygon material k - 1; (roughness, F0, reflection,
 	// emissive), (unused). Then (mats[30], mats[31]) = relight's sky light (rgb), its sun (rgb, the
 	// game's direction; w = glowing lines' scale), see RtLightingDef
@@ -3409,6 +3444,13 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 
 	const u32 effects = aot_rt_effects();
 	const bool readsColor = colorImage && (effects & 8) != 0;
+	// our material maps under each pixel (relight only; else cleared targets, not read)
+	const bool materials = initMaterialPass();
+	if (materials)
+	{
+		const float proj[4] = { cam.fx, cam.fy, cam.cx, cam.cy };
+		materialPass(cmdBuffer, depthView, extent, ctx, ndcMatrix, proj, mainBuffer, indexOffset);
+	}
 	// two sets: pass 1 and the temporal pass read the current layers, pass 2 the accumulated ones
 	vk::DescriptorSet descSet = descSets[descIndex * 2];
 	vk::DescriptorSet descSet2 = descSets[descIndex * 2 + 1];
@@ -3441,10 +3483,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	vk::DescriptorBufferInfo cornerNormalsInfo(*res->cornerNormals->buffer, 0, VK_WHOLE_SIZE);
 	vk::DescriptorBufferInfo groundInfo(*res->misc->buffer, 0, 32);
 	vk::DescriptorBufferInfo rangesInfo(*res->ranges->buffer, 0, VK_WHOLE_SIZE);
+	vk::DescriptorImageInfo matInfo = materials ? vk::DescriptorImageInfo(*sampler, matImage->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal) : depthInfo;
+	vk::DescriptorImageInfo nrmInfo = materials ? vk::DescriptorImageInfo(*sampler, nrmImage->GetImageView(), vk::ImageLayout::eShaderReadOnlyOptimal) : depthInfo;
 	for (int k = 0; k < 2; k++)
 	{
 		const vk::DescriptorSet set = k == 0 ? descSet : descSet2;
-		std::array<vk::WriteDescriptorSet, 16> writes = {
+		std::array<vk::WriteDescriptorSet, 18> writes = {
 			vk::WriteDescriptorSet(set, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
 			vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
 			vk::WriteDescriptorSet(set, 2, 0, vk::DescriptorType::eCombinedImageSampler, k == 0 ? mulInfo : histMulInfo),
@@ -3461,6 +3505,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			vk::WriteDescriptorSet(set, 13, 0, vk::DescriptorType::eStorageBuffer, nullptr, cornerNormalsInfo),
 			vk::WriteDescriptorSet(set, 14, 0, vk::DescriptorType::eStorageBuffer, nullptr, groundInfo),
 			vk::WriteDescriptorSet(set, 15, 0, vk::DescriptorType::eStorageBuffer, nullptr, rangesInfo),
+			vk::WriteDescriptorSet(set, 16, 0, vk::DescriptorType::eCombinedImageSampler, matInfo),
+			vk::WriteDescriptorSet(set, 17, 0, vk::DescriptorType::eCombinedImageSampler, nrmInfo),
 		};
 		device.updateDescriptorSets(writes, nullptr);
 	}

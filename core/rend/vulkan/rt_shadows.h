@@ -64,10 +64,31 @@ public:
 	// mainBuffer: the drawer's buffer holding this frame's ctx.verts (offset 0) and ctx.idx (indexOffset),
 	// read by the compute shaders that build the triangles
 	void apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, vk::ImageView colorView, vk::ImageView depthView,
-			const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, FlightManager *flightManager,
-			vk::Buffer mainBuffer, vk::DeviceSize indexOffset);
+			const vk::Extent2D& extent, const rend_context& ctx, const glm::mat4& viewportMatrix, const glm::mat4& ndcMatrix,
+			FlightManager *flightManager, vk::Buffer mainBuffer, vk::DeviceSize indexOffset);
 
 private:
+	// Our material maps (texmaps.h) under each pixel, for the relight: the opaque and punch-through
+	// polygons whose texture has a mat or nrm map drawn again over the depth buffer into matImage
+	// (roughness, specular, sheen absorbed, coverage) and nrmImage (view-space normal, coverage).
+	// See rt_materials.cpp.
+	bool initMaterialPass();
+	void materialPass(vk::CommandBuffer cmdBuffer, vk::ImageView depthView, const vk::Extent2D& extent, const rend_context& ctx,
+			const glm::mat4& ndcMatrix, const float proj[4], vk::Buffer mainBuffer, vk::DeviceSize indexOffset);
+	void termMaterialPass();
+	bool matFailed = false;
+	vk::UniqueRenderPass matRenderPass;
+	vk::UniqueDescriptorSetLayout matDescSetLayout;
+	vk::UniquePipelineLayout matPipelineLayout;
+	vk::UniquePipeline matPipeline, matPipelineAlpha;
+	std::unique_ptr<FramebufferAttachment> matImage, nrmImage;
+	vk::UniqueFramebuffer matFramebuffer;
+	vk::ImageView matFramebufferDepth;
+	vk::UniqueSampler matSampler;
+	vk::UniqueDescriptorPool matDescPool;
+	std::vector<std::vector<vk::DescriptorSet>> matDescSets;	// per frame in flight
+	u32 matFrame = 0;
+
 	bool init();
 	bool initPrep();
 	void createShadowImages(u32 width, u32 height);

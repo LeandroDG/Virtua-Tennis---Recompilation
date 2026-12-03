@@ -355,7 +355,7 @@ so a per-texture material could not single out hair.
 `core/rend/texmaps.h`: maps laid over the game's textures, found by the texture's content hash
 (the custom textures' one), the game's texture untouched: `<hash>.mul.png` (colour multiplier,
 128 = x1), `<hash>.add.png`, `<hash>.mat.png` (roughness, specular 128 = x1, sheen absorbed) and
-`<hash>.nrm.png` (normals, not used yet), each with alpha = how much. From `VNBA_TEXMAPS`,
+`<hash>.nrm.png` (tangent-space normals), each with alpha = how much. From `VNBA_TEXMAPS`,
 `data/texmaps/<game>/` or the built-in `resources/texmaps/<game>/`.
 
 Vulkan (any level, ray tracing or not): the game's fragment shader multiplies and adds the colour
@@ -366,3 +366,15 @@ First maps: the players' hair (`tools/texmaps/hairmaps.py`, from the ROM texture
 found as what is not the face's skin tone touching the top or the sides (the back of the head on
 the ear textures), its painted sheen flattened (mul) and the game's highlight cut to 1/8 (mat).
 21 textures in VT1, 63 + their hash variants in VT2.
+
+Relight (levels 5 and 6): `rt_materials.cpp` draws the opaque and punch-through polygons whose
+texture has a mat or nrm map again, with the game's positions and depth (depth test, equal
+passes), into two full-resolution targets read by the relight: the mat map (roughness, specular
+scale, sheen absorbed, coverage) and the nrm map's normal in view space (its tangent frame from
+the screen derivatives of the position and the texture coordinates). The mat map replaces the
+default material and the hair heuristic where it covers; the normal is used by our lights only
+(E), while E_game keeps the game's normal, so unshadowed the relief is our light's, not a gain.
+`VNBA_RT_RELIGHTDBG=5` shows the mat map, `6` the normal our lights use.
+
+Normal maps from a texture's own shading: `tools/texmaps/bumpmaps.py` (luminance as height,
+high-passed). First ones: VT1's brick walls.

@@ -538,19 +538,17 @@ void TextureCache::attachMaps(Texture *texture, vk::CommandBuffer commandBuffer)
 			upload(set->add, gpu->add);
 			upload(set->mat, gpu->mat);
 			upload(set->nrm, gpu->nrm);
-			// (the game's shader takes mul, add and mat: a missing one is transparent)
-			if (gpu->forGameShader())
-			{
-				static const TexMapImage transparent { 1, 1, { 0, 0, 0, 0 } };
-				if (!gpu->mul)
-					upload(transparent, gpu->mul);
-				if (!gpu->add)
-					upload(transparent, gpu->add);
-				if (!gpu->mat)
-					upload(transparent, gpu->mat);
-			}
-			INFO_LOG(RENDERER, "Texture maps for %08x:%s%s%s%s", texture->texture_hash, gpu->mul ? " mul" : "",
-					gpu->add ? " add" : "", gpu->mat ? " mat" : "", gpu->nrm ? " nrm" : "");
+			gpu->hasMul = gpu->mul != nullptr;
+			gpu->hasAdd = gpu->add != nullptr;
+			gpu->hasMat = gpu->mat != nullptr;
+			gpu->hasNrm = gpu->nrm != nullptr;
+			// (the shaders take them all: a missing one is transparent, no effect)
+			static const TexMapImage transparent { 1, 1, { 0, 0, 0, 0 } };
+			for (std::unique_ptr<Texture> *t : { &gpu->mul, &gpu->add, &gpu->mat, &gpu->nrm })
+				if (!*t)
+					upload(transparent, *t);
+			INFO_LOG(RENDERER, "Texture maps for %08x:%s%s%s%s", texture->texture_hash, gpu->hasMul ? " mul" : "",
+					gpu->hasAdd ? " add" : "", gpu->hasMat ? " mat" : "", gpu->hasNrm ? " nrm" : "");
 		}
 		it = texMaps.emplace(texture->texture_hash, std::move(gpu)).first;
 	}

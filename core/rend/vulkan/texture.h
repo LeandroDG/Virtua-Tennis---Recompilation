@@ -195,9 +195,12 @@ private:
 // Our own maps over a game texture (texmaps.h) on the GPU, RGBA8 with mipmaps
 struct TexMapTextures
 {
+	// (all present when one is: the missing ones are a transparent 1x1)
 	std::unique_ptr<Texture> mul, add, mat, nrm;
-	// the game's shader takes mul, add and mat (all present when one is: missing ones transparent)
-	bool forGameShader() const { return mul || add || mat; }
+	bool hasMul = false, hasAdd = false, hasMat = false, hasNrm = false;
+	// the game's shader takes mul, add and mat; the ray-traced relight mat and nrm
+	bool forGameShader() const { return hasMul || hasAdd || hasMat; }
+	bool forRT() const { return hasMat || hasNrm; }
 };
 
 class TextureCache final : public BaseTextureCache<Texture>

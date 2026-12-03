@@ -30,6 +30,7 @@ target_sources(${PROJECT_NAME} PRIVATE
         shaders.h
         ssao.cpp
         ssao.h
+        rt_materials.cpp
         rt_shadows.cpp
         rt_shadows.h
         texture.cpp

@@ -284,6 +284,10 @@ std::vector<RtPolyMatch> envDrop;
 bool dropBakedShadows = false;
 // the camera of the list being parsed (render thread)
 RtCamera dropCamera;
+// FrameCount of the last frame the renderer drew ray-traced shadows on (aot_rt_drawn)
+std::atomic<u32> rtDrawnFrame { 0 };
+std::atomic<bool> rtDrawnOnce { false };
+std::atomic<int> rtHardware { -1 };
 void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
 std::vector<std::vector<float>> paintedBeams;
 
@@ -421,10 +425,13 @@ void aot_rt_frame(bool rayTracing, const void *key)
 		scene = rt_scene(game);
 	}
 	// (not when the game has no directional light: ray tracing draws no shadows then, keep its own)
+	// nor when the renderer hasn't drawn them lately (another renderer, Per Pixel sorting, no
+	// ray query support, a failure): the game would be left without shadows
+	const bool rtDrawing = rtDrawnOnce && FrameCount - rtDrawnFrame < 30;
 	const RtCamera cam = aot_rt_camera(key);
 	dropCamera = cam;
 	paintedBeams.clear();
-	dropBakedShadows = (rayTracing ? cam.valid && cam.ambient < 0.99f : envList != nullptr) && scene.load() != nullptr;
+	dropBakedShadows = (rayTracing ? rtDrawing && cam.valid && cam.ambient < 0.99f : envList != nullptr) && scene.load() != nullptr;
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)
 	{
@@ -480,6 +487,22 @@ void aot_rt_cycle_mode()
 	const std::string msg = "Ray tracing " + std::to_string(level) + ": " + RtLevels[level].name;
 	NOTICE_LOG(RENDERER, "%s", msg.c_str());
 	os_notify(msg.c_str(), 2000);
+}
+
+void aot_rt_drawn()
+{
+	rtDrawnFrame = FrameCount;
+	rtDrawnOnce = true;
+}
+
+void aot_rt_set_hardware(bool supported)
+{
+	rtHardware = supported ? 1 : 0;
+}
+
+int aot_rt_hardware()
+{
+	return rtHardware;
 }
 
 bool aot_rt_mode_on()

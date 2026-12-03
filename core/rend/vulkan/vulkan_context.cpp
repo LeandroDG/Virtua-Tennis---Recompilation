@@ -19,6 +19,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "vulkan_context.h"
+#include "hw/sh4/aot/aot_rt_capture.h"
 #include "vulkan_renderer.h"
 #include "imgui.h"
 #include "imgui_impl_vulkan.h"
@@ -501,10 +502,11 @@ bool VulkanContext::InitDevice()
 			// Enable VK_EXT_provoking_vertex if available
 			provokingVertexSupported = tryAddDeviceExtension(vk::EXTProvokingVertexExtensionName);
 			bufferDeviceAddressSupported = tryAddDeviceExtension(vk::KHRBufferDeviceAddressExtensionName);
-			if (config::RayTracing && bufferDeviceAddressSupported)
+			if (bufferDeviceAddressSupported)
 			{
 				// Ray queries from fragment shaders (rend.RayTracing). The 1.2 extensions they depend on
-				// are enabled explicitly since the instance targets Vulkan 1.1.
+				// are enabled explicitly since the instance targets Vulkan 1.1. Enabled whatever the
+				// option, so that turning it on doesn't need a restart.
 				const auto has = [&supportedExtensions](const char *name) { return supportedExtensions.count(name) != 0; };
 				if (has(vk::KHRAccelerationStructureExtensionName) && has(vk::KHRRayQueryExtensionName)
 						&& has(vk::KHRDeferredHostOperationsExtensionName) && has(vk::KHRSpirv14ExtensionName)
@@ -519,7 +521,7 @@ bool VulkanContext::InitDevice()
 					rayQuerySupported = true;
 				}
 				else
-					NOTICE_LOG(RENDERER, "Ray tracing requested but ray query extensions unavailable");
+					NOTICE_LOG(RENDERER, "Ray query extensions unavailable");
 			}
 		}
 		bool googleTimingSupported = false;
@@ -592,6 +594,7 @@ bool VulkanContext::InitDevice()
 			accelStructFeatures.descriptorBindingAccelerationStructureUpdateAfterBind = false;
 			NOTICE_LOG(RENDERER, "rayQuerySupported %d", rayQuerySupported);
 		}
+		aot_rt_set_hardware(rayQuerySupported);
 
 		samplerAnisotropy = features.samplerAnisotropy;
 		fragmentStoresAndAtomics = features.fragmentStoresAndAtomics;

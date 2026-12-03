@@ -82,6 +82,12 @@ float rand01(inout uint seed)
 	seed = hashU(seed);
 	return float(seed >> 8) * (1.0 / 16777216.0);
 }
+// the opaque triangles (geometry 0): vertex positions (view space), indices, and smooth normals per
+// triangle corner (averaged over the faces sharing the vertex: the game lights its models on the
+// CPU, their normals don't reach the GPU)
+layout (set = 0, binding = 11, std430) readonly buffer Positions { float vtxPos[]; };
+layout (set = 0, binding = 12, std430) readonly buffer Indices { uint triIdx[]; };
+layout (set = 0, binding = 13, std430) readonly buffer CornerNormals { float cornerN[]; };
 
 layout (push_constant) uniform pushBlock
 {
@@ -306,6 +312,53 @@ float traceClosest(vec3 origin, vec3 dir, float tMax)
 	return rayQueryGetIntersectionTEXT(rq, true);
 }
 
+// The opaque surface seen at P: its smooth normal (facing the camera) and a shadow ray origin moved
+// off the flat triangle towards the curved surface its vertex normals describe (Hanika 2021, "Hacking
+// the shadow terminator"), so that the low-poly faces don't show in the shadows they cast on
+// themselves. False when the camera ray doesn't land on P's surface.
+bool smoothSurface(vec3 P, out vec3 ns, out vec3 origin)
+{
+	ns = vec3(0.0);
+	origin = P;
+	float dist = length(P);
+	vec3 dir = P / dist;
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(rq, tlas, gl_RayFlagsCullNoOpaqueEXT, 0xFF, vec3(0.0), 0.5, dir, dist * 1.03 + 2.0);
+	while (rayQueryProceedEXT(rq))
+		;
+	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
+		return false;
+	float t = rayQueryGetIntersectionTEXT(rq, true);
+	if (abs(t - dist) > 0.02 * dist + 0.5)
+		return false;
+	int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+	vec2 bc = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+	float b[3] = float[3](1.0 - bc.x - bc.y, bc.x, bc.y);
+	vec3 v[3], nv[3];
+	for (int k = 0; k < 3; k++)
+	{
+		uint i = triIdx[prim * 3 + k];
+		v[k] = vec3(vtxPos[i * 3u], vtxPos[i * 3u + 1u], vtxPos[i * 3u + 2u]);
+		int c = (prim * 3 + k) * 3;
+		nv[k] = vec3(cornerN[c], cornerN[c + 1], cornerN[c + 2]);
+		ns += b[k] * nv[k];
+	}
+	if (dot(ns, ns) < 1e-8)
+		return false;
+	float flip = dot(ns, dir) > 0.0 ? -1.0 : 1.0;
+	ns = normalize(ns) * flip;
+	vec3 hit = b[0] * v[0] + b[1] * v[1] + b[2] * v[2];
+	origin = vec3(0.0);
+	for (int k = 0; k < 3; k++)
+	{
+		vec3 nk = nv[k] * flip;
+		vec3 tmp = hit - v[k];
+		tmp -= min(dot(tmp, nk), 0.0) * nk;
+		origin += b[k] * (v[k] + tmp);
+	}
+	return true;
+}
+
 // Colour of a view-space point if it is the visible surface at its pixel (screen-space radiance)
 bool colorAt(vec3 X, out vec3 color)
 {
@@ -393,6 +446,11 @@ void main()
 			n = pc.up.xyz;
 		}
 	}
+	// Players and objects: their smooth surface (the depth gives each triangle its flat normal: the
+	// shadows they cast on themselves showed the faces)
+	vec3 ns = n;
+	vec3 smoothOrigin = P;
+	bool smoothOK = horizontal < 1.0 && pc.light.w > 0.0 && smoothSurface(P, ns, smoothOrigin);
 	vec3 mul = vec3(1.0);
 	vec3 add = vec3(0.0);
 	float netStrength = 0.0;	// alpha of MulColor, see the net above
@@ -440,7 +498,8 @@ void main()
 			Lk = toLight / dist;
 			angular = lights[k].d.x / dist;
 		}
-		float ndl = dot(n, Lk);
+		// (players and objects: the smooth normal rebuilt from their vertices, see smoothSurface)
+		float ndl = dot(smoothOK ? normalize(mix(ns, n, horizontal)) : n, Lk);
 		if (ndl <= 0.02)
 			continue;
 		float share = lights[k].d.y >= 0.0 ? lights[k].d.y : 1.0 - pc.misc.z / min(1.0, pc.misc.z + ndl);
@@ -451,7 +510,9 @@ void main()
 		float tMax = min(mix(15.0, pc.misc.w, horizontal), dist);
 		// the net: traced here (soft, at this resolution), or by pass 2 at full resolution (the sun)
 		const bool net = (flags & LIGHT_NET) != 0u;
-		float blocked = blockedFraction(shadowOrigin, Lk, coneRadius, tMin, tMax, int(lights[k].d.z), rot + float(k) * 1.618, net, footprint);
+		// (bodies: from the curved surface the vertex normals describe, not the flat triangle)
+		vec3 origin = smoothOK && horizontal == 0.0 ? smoothOrigin + ns * (0.05 + 0.0005 * w) : shadowOrigin;
+		float blocked = blockedFraction(origin, Lk, coneRadius, tMin, tMax, int(lights[k].d.z), rot + float(k) * 1.618, net, footprint);
 		// (fading out towards the game's own terminator, where the faces' normals vary the most)
 		float fade = mix(smoothstep(0.05, 0.35, ndl), 1.0, horizontal);
 		lost += share * receiver * fade * blocked;
@@ -1054,7 +1115,7 @@ bool VulkanRTShadows::init()
 		};
 		temporalRenderPass = device.createRenderPassUnique(vk::RenderPassCreateInfo(vk::RenderPassCreateFlags(), histAttachments, histSubpass, histDependencies));
 
-		std::array<vk::DescriptorSetLayoutBinding, 11> bindings = {
+		std::array<vk::DescriptorSetLayoutBinding, 14> bindings = {
 			vk::DescriptorSetLayoutBinding(0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(1, vk::DescriptorType::eAccelerationStructureKHR, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(2, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
@@ -1066,6 +1127,9 @@ bool VulkanRTShadows::init()
 			vk::DescriptorSetLayoutBinding(8, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(9, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
 			vk::DescriptorSetLayoutBinding(10, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(11, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(12, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
+			vk::DescriptorSetLayoutBinding(13, vk::DescriptorType::eStorageBuffer, 1, vk::ShaderStageFlagBits::eFragment),
 		};
 		descSetLayout = device.createDescriptorSetLayoutUnique(vk::DescriptorSetLayoutCreateInfo(vk::DescriptorSetLayoutCreateFlags(), bindings));
 		vk::PushConstantRange pushConstantRange(vk::ShaderStageFlagBits::eFragment, 0, sizeof(RTPushConstants));
@@ -1147,7 +1211,7 @@ bool VulkanRTShadows::init()
 
 		std::array<vk::DescriptorPoolSize, 3> poolSizes = {
 			vk::DescriptorPoolSize(vk::DescriptorType::eCombinedImageSampler, DescSetCount * 2 * 8),
-			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2 * 2),
+			vk::DescriptorPoolSize(vk::DescriptorType::eStorageBuffer, DescSetCount * 2 * 5),
 			vk::DescriptorPoolSize(vk::DescriptorType::eAccelerationStructureKHR, DescSetCount * 2),
 		};
 		// two sets per frame: pass 1 + temporal (current layers), pass 2 (accumulated layers)
@@ -1201,7 +1265,7 @@ namespace {
 // Everything a frame's acceleration structures use, released when the frame is done
 struct RTFrameResources : public Deletable
 {
-	std::unique_ptr<BufferData> vertices, indices, instances, netUVs, lights;
+	std::unique_ptr<BufferData> vertices, indices, instances, netUVs, lights, cornerNormals;
 	std::unique_ptr<BufferData> blasBuffer, tlasBuffer, scratch;
 	vk::UniqueAccelerationStructureKHR blas, tlas;
 	vk::UniqueFramebuffer framebuffer;
@@ -1497,6 +1561,57 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		}
 	}
 	const u32 opaqueTris = (u32)(indices.size() / 3);
+	// Smooth normals per triangle corner: the faces sharing the corner's position (to 0.005 units)
+	// within 60 deg of its own face (sharp edges, e.g. a box's, stay sharp), weighted by area
+	{
+		std::vector<glm::vec3> faceN(opaqueTris);
+		for (u32 t = 0; t < opaqueTris; t++)
+		{
+			const glm::vec3 p0 = vertexAt(indices[t * 3]), p1 = vertexAt(indices[t * 3 + 1]), p2 = vertexAt(indices[t * 3 + 2]);
+			faceN[t] = glm::cross(p1 - p0, p2 - p0);	// (length: twice the area)
+		}
+		auto key = [&](u32 v) {
+			auto q = [&](int k) { return (u64)(u32)(s32)std::lround(positions[v * 3 + k] * 200.f) & 0x1fffff; };
+			return q(0) | (q(1) << 21) | (q(2) << 42);
+		};
+		cornerKeys.resize((size_t)opaqueTris * 3);
+		for (u32 c = 0; c < opaqueTris * 3; c++)
+			cornerKeys[c] = { key(indices[c]), c };
+		std::sort(cornerKeys.begin(), cornerKeys.end());
+		cornerNormals.assign((size_t)opaqueTris * 9, 0.f);
+		for (size_t g = 0; g < cornerKeys.size(); )
+		{
+			size_t e = g + 1;
+			while (e < cornerKeys.size() && cornerKeys[e].first == cornerKeys[g].first)
+				e++;
+			for (size_t a = g; a < e; a++)
+			{
+				const u32 c = cornerKeys[a].second;
+				const glm::vec3 own = faceN[c / 3];
+				const float ownLen = glm::length(own);
+				glm::vec3 sum = own;
+				if (ownLen > 1e-8f && e - g < 64)
+					for (size_t b = g; b < e; b++)
+					{
+						if (b == a)
+							continue;
+						const glm::vec3 other = faceN[cornerKeys[b].second / 3];
+						const float otherLen = glm::length(other);
+						if (otherLen < 1e-8f)
+							continue;
+						// (either winding: strips of different models may face either way)
+						const float cosA = glm::dot(own, other) / (ownLen * otherLen);
+						if (std::abs(cosA) > 0.5f)
+							sum += cosA > 0.f ? other : -other;
+					}
+				const float len = glm::length(sum);
+				if (len > 1e-8f)
+					for (int k = 0; k < 3; k++)
+						cornerNormals[(size_t)c * 3 + k] = sum[k] / len;
+			}
+			g = e;
+		}
+	}
 	translucentRanges(ctx, -1, trRanges);
 	for (const TranslucentRange& r : trRanges)
 	{
@@ -1920,14 +2035,16 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	try {
 		const vk::BufferUsageFlags inputUsage = vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
 				| vk::BufferUsageFlagBits::eShaderDeviceAddress;
-		res->vertices = std::make_unique<BufferData>(positions.size() * sizeof(float), inputUsage);
+		res->vertices = std::make_unique<BufferData>(positions.size() * sizeof(float), inputUsage | vk::BufferUsageFlagBits::eStorageBuffer);
 		res->vertices->upload((u32)(positions.size() * sizeof(float)), positions.data());
-		res->indices = std::make_unique<BufferData>(indices.size() * sizeof(u32), inputUsage);
+		res->indices = std::make_unique<BufferData>(indices.size() * sizeof(u32), inputUsage | vk::BufferUsageFlagBits::eStorageBuffer);
 		res->indices->upload((u32)(indices.size() * sizeof(u32)), indices.data());
 		res->netUVs = std::make_unique<BufferData>(netUVs.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
 		res->netUVs->upload((u32)(netUVs.size() * sizeof(float)), netUVs.data());
 		res->lights = std::make_unique<BufferData>(lightData.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
 		res->lights->upload((u32)(lightData.size() * sizeof(float)), lightData.data());
+		res->cornerNormals = std::make_unique<BufferData>(cornerNormals.size() * sizeof(float), vk::BufferUsageFlagBits::eStorageBuffer);
+		res->cornerNormals->upload((u32)(cornerNormals.size() * sizeof(float)), cornerNormals.data());
 
 		// Bottom level: the frame's triangles. Geometry 1 (the net) isn't opaque: ray queries see
 		// its hits as candidates.
@@ -2004,7 +2121,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				vk::DependencyFlags(), readBarrier, nullptr, nullptr);
 	} catch (const vk::SystemError& e) {
 		WARN_LOG(RENDERER, "RT acceleration structure build failed: %s", e.what());
-		failed = true;
+		// (commands using some of them may have been recorded: released when the frame is done)
+		flightManager->addToFlight(res.release());
 		return;
 	}
 
@@ -2016,7 +2134,8 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		createShadowImages(lowW, lowH);
 	} catch (const vk::SystemError& e) {
 		WARN_LOG(RENDERER, "RT image creation failed: %s", e.what());
-		failed = true;
+		// (the acceleration structure builds are recorded)
+		flightManager->addToFlight(res.release());
 		return;
 	}
 
@@ -2045,10 +2164,13 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			? vk::DescriptorImageInfo(*netSampler, netTexture->GetReadOnlyImageView(), vk::ImageLayout::eShaderReadOnlyOptimal)
 			: depthInfo;
 	vk::WriteDescriptorSetAccelerationStructureKHR asInfo(*res->tlas);
+	vk::DescriptorBufferInfo positionsInfo(*res->vertices->buffer, 0, VK_WHOLE_SIZE);
+	vk::DescriptorBufferInfo indicesInfo(*res->indices->buffer, 0, VK_WHOLE_SIZE);
+	vk::DescriptorBufferInfo cornerNormalsInfo(*res->cornerNormals->buffer, 0, VK_WHOLE_SIZE);
 	for (int k = 0; k < 2; k++)
 	{
 		const vk::DescriptorSet set = k == 0 ? descSet : descSet2;
-		std::array<vk::WriteDescriptorSet, 11> writes = {
+		std::array<vk::WriteDescriptorSet, 14> writes = {
 			vk::WriteDescriptorSet(set, 0, 0, vk::DescriptorType::eCombinedImageSampler, depthInfo),
 			vk::WriteDescriptorSet(set, 1, 0, 1, vk::DescriptorType::eAccelerationStructureKHR, nullptr, nullptr, nullptr, &asInfo),
 			vk::WriteDescriptorSet(set, 2, 0, vk::DescriptorType::eCombinedImageSampler, k == 0 ? mulInfo : histMulInfo),
@@ -2060,6 +2182,9 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			vk::WriteDescriptorSet(set, 8, 0, vk::DescriptorType::eCombinedImageSampler, prevMulInfo),
 			vk::WriteDescriptorSet(set, 9, 0, vk::DescriptorType::eCombinedImageSampler, prevAddInfo),
 			vk::WriteDescriptorSet(set, 10, 0, vk::DescriptorType::eCombinedImageSampler, prevAuxInfo),
+			vk::WriteDescriptorSet(set, 11, 0, vk::DescriptorType::eStorageBuffer, nullptr, positionsInfo),
+			vk::WriteDescriptorSet(set, 12, 0, vk::DescriptorType::eStorageBuffer, nullptr, indicesInfo),
+			vk::WriteDescriptorSet(set, 13, 0, vk::DescriptorType::eStorageBuffer, nullptr, cornerNormalsInfo),
 		};
 		device.updateDescriptorSets(writes, nullptr);
 	}
@@ -2166,4 +2291,5 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	cmdBuffer.endRenderPass();
 
 	flightManager->addToFlight(res.release());
+	aot_rt_drawn();
 }

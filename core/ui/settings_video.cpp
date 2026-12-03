@@ -303,12 +303,18 @@ void gui_settings_video()
     				T("Experimental. Adds soft contact shadows where surfaces meet (players' feet, net posts, stands). DirectX 11 and Vulkan."));
     	}
     	{
-    		DisabledScope _(config::RendererType != RenderType::Vulkan);
+    		const bool noHardware = aot_rt_hardware() == 0;
+    		DisabledScope _(config::RendererType != RenderType::Vulkan || noHardware);
     		OptionCheckbox(T("Ray-traced shadows"), config::RayTracing,
-    				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Not available with Per Pixel transparent sorting. Restart the game after changing it."));
+    				T("Experimental. Replaces the game's shadows with shadows cast from the game's own light using hardware ray tracing (Vulkan, GPU with ray query support such as GeForce RTX or Radeon RX 6000). Not available with Per Pixel transparent sorting. The game's own shadows are used whenever ray tracing can't run."));
+    		if (noHardware && config::RendererType == RenderType::Vulkan)
+    		{
+    			ImGui::SameLine();
+    			ImGui::TextDisabled("%s", T("(this GPU has no ray tracing)"));
+    		}
     		DisabledScope _2(!config::RayTracing);
     		OptionSlider(T("Ray tracing level"), config::RayTracingLevel, 0, aot_rt_level_count() - 1,
-    				T("Each level adds an effect to the previous one: 0 off (the game's own shadows), 1 sun shadows on the ground, 2 also on players and objects, 3 ambient occlusion, 4 bounce light. The Ray Tracing Mode key (F10) cycles them while playing."));
+    				T("Each level adds an effect to the previous one: 0 off (the game's own shadows), 1 sun shadows on the ground, 2 also on players and objects, 3 ambient occlusion, 4 bounce light. The Ray Tracing Mode key (F3) cycles them while playing."));
     		ImGui::SameLine();
     		ImGui::TextDisabled("%s", aot_rt_level_name(config::RayTracingLevel));
     	}

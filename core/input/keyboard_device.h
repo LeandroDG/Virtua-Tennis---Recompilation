@@ -65,7 +65,7 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
-		set_button(EMU_BTN_RT_MODE, 67);		// F10
+		set_button(EMU_BTN_RT_MODE, 60);		// F3
 
 		dirty = false;
 	}
@@ -93,8 +93,8 @@ protected:
 		const int port = maple_port();
 		const bool portIsValid = port >= 0 && port < MAPLE_PORTS;
 
-		// Mappings saved before the ray tracing mode key existed: F10 (when nothing uses it)
-		if (keycode == 67 && input_mapper != nullptr
+		// Mappings saved before the ray tracing mode key existed: F3 (when nothing uses it)
+		if (keycode == 60 && input_mapper != nullptr
 				&& input_mapper->get_button_code(0, EMU_BTN_RT_MODE) == InputMapping::INVALID_CODE
 				&& input_mapper->get_button_id(0, InputMapping::InputSet{ InputMapping::InputDef::from_button(keycode) }) == EMU_BTN_NONE)
 		{

@@ -71,6 +71,13 @@ RtCamera aot_rt_camera(const void *key = nullptr);
 // baked shadow polygons while ray-traced shadows are on
 // (key: the list's rend_context, see aot_rt_latch)
 void aot_rt_frame(bool rayTracing, const void *key);
+// Called by the renderer when it has drawn ray-traced shadows on a frame. The game's own shadows
+// are kept while it doesn't.
+void aot_rt_drawn();
+// The Vulkan renderer's GPU supports ray queries (set when its device is created)
+void aot_rt_set_hardware(bool supported);
+// 1 supported, 0 not, -1 unknown (the Vulkan renderer hasn't run yet)
+int aot_rt_hardware();
 // The polygon (translucent list) is the court net, an alpha-textured shadow caster
 bool aot_rt_is_net(u32 tsp, u32 tcw);
 // The polygon (opaque list) is the net's tape: a thin caster traced with the net at full resolution

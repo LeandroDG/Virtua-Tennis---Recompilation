@@ -123,5 +123,23 @@ if [ $COMPILE_ONLY = 0 ]; then
 	printf '%s\n' "${games[@]}" > data/vt_games.txt
 fi
 rm -rf builder/gen builder/obj	# generated sources contain code derived from the games
+# Optional: HD texture packs built from your own ROMs (Python 3 with torch, spandrel, numpy, pillow, scipy,
+# xxhash, opencv-python, spandrel_extra_arches for faces; builder/models/4x-UltraSharpV2.safetensors, optionally codeformer.pth for faces).
+if [ $COMPILE_ONLY = 0 ] && [ -f builder/textures/build_pack.py ]; then
+	if [ -f builder/models/4x-UltraSharpV2.safetensors ] && python3 -c "import torch, spandrel" 2>/dev/null; then
+		for id in "${games[@]}"; do
+			zip="roms/$id.zip"; [ -f "$zip" ] || zip="$id.zip"
+			say "Generando texturas HD de $id (GPU: ~20 min, CPU: varias horas)..." "Building HD textures for $id (GPU: ~20 min, CPU: several hours)..."
+			face=(); [ -f builder/models/codeformer.pth ] && face=(--face-model builder/models/codeformer.pth)
+			python3 builder/textures/build_pack.py "$zip" --data data --model builder/models/4x-UltraSharpV2.safetensors \
+				--work "builder/textures_work/$id" "${face[@]}" \
+				|| echo "   Texturas HD de $id: fallaron, el juego funciona igual. / HD textures for $id: failed, the game works anyway."
+		done
+		echo "   Activa 'Custom Textures' en Video (F10 las alterna). / Turn on 'Custom Textures' in Video settings (F10 toggles them)."
+	else
+		echo "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder/models y Python 3 con torch y spandrel (ver builder/textures/README.md)."
+		echo "   HD textures (optional): needs 4x-UltraSharpV2.safetensors in builder/models and Python 3 with torch and spandrel (see builder/textures/README.md)."
+	fi
+fi
 say "¡Listo! Ya puedes ejecutar ./VirtuaTennis.sh (o ./VirtuaTennis-Recompiled)" "Done! You can now run ./VirtuaTennis.sh (or ./VirtuaTennis-Recompiled)"
 pause_exit 0

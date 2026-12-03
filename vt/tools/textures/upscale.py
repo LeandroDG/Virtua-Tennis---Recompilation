@@ -27,7 +27,7 @@ DEV = 'cuda' if torch.cuda.is_available() else 'cpu'   # CPU works, much slower
 def load(path, fp16):
     desc = ModelLoader().load_from_file(path)
     model = desc.model.eval().to(DEV)
-    half = fp16 and desc.supports_half
+    half = fp16 and desc.supports_half and DEV == 'cuda'   # fp16 is GPU-only
     if half:
         model = model.half()
     return desc, model, half

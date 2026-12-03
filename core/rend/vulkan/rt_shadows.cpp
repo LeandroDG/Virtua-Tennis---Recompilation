@@ -50,7 +50,8 @@ layout (set = 0, binding = 4) uniform sampler2D colorTex;
 layout (set = 0, binding = 5, std430) readonly buffer NetUVs { vec2 netUV[]; };
 layout (set = 0, binding = 6) uniform sampler2D netTex;
 // The lights (one list for every effect, built from the scene config, see rt_scene.h):
-// type (a.w): 0 point, 1 directional, 2 spot; a.xyz position (directional: direction towards it),
+// type (a.w): 0 point, 1 directional, 2 spot, 3 line segment (a.xyz, b.xyz its ends, b.w width,
+// d.x reach); a.xyz position (directional: direction towards it),
 // b.xyz spot axis, b.w cosine of its outer half-angle, c.rgb colour x intensity, c.w flags,
 // d = (source radius: point = view units, directional = angular; share of the light its shadows
 // remove, < 0: the game's lambert part; shadow rays; cosine of the spot's inner half-angle).
@@ -65,7 +66,7 @@ const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8
 // h2.yzw = (frame index, 1: the previous frame's history can be reused, history length cap);
 // prevRow0..2: view space -> the previous frame's view space (camera motion); h7.xy = low-res size
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
-	vec4 emitCol[4]; Light lights[32]; vec4 emitTri[768]; };
+	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; };
 // the previous frame's accumulated layers (temporal pass)
 layout (set = 0, binding = 8) uniform sampler2D prevHistMul;
 layout (set = 0, binding = 9) uniform sampler2D prevHistAdd;
@@ -516,6 +517,53 @@ void main()
 		}
 		if (pc.fx.w > 0.0)
 			add += texelFetch(colorTex, ivec2(c), 0).rgb * bounce * (pc.fx.w / float(RAYS));
+	}
+
+	// Light from glowing lines (neon bars, rows of lamps): for each segment within reach, its light
+	// integrated along it without shadows (8 points), times the fraction of it seen from here (a ray
+	// to a point along it, varied per frame: the temporal pass averages). Times this pixel's colour,
+	// like the bounce light (needs the colour: pc.fx.w).
+	if (pc.fx.w > 0.0)
+	{
+		vec3 lo = P + n * mix(0.3 + 0.002 * w, 0.03 + 0.0003 * w, horizontal);
+		uint lseed = hashU(uint(lc.x) * 7243u + uint(lc.y) * 3041u + uint(h2.y) * 15731u + 9973u);
+		vec3 lineLight = vec3(0.0);
+		for (int k = 0; k < int(h0.x); k++)
+		{
+			if (lights[k].a.w != 3.0)
+				continue;
+			vec3 A = lights[k].a.xyz, B = lights[k].b.xyz;
+			float reach = lights[k].d.x;
+			vec3 AB = B - A;
+			float len = length(AB);
+			// closest point of the segment
+			float tc = clamp(dot(lo - A, AB) / max(len * len, 1e-6), 0.0, 1.0);
+			if (distance(A + AB * tc, lo) >= reach)
+				continue;
+			float sum = 0.0;
+			const int N = 8;
+			for (int s = 0; s < N; s++)
+			{
+				vec3 X = A + AB * ((float(s) + 0.5) / float(N));
+				vec3 toX = X - lo;
+				float d2 = dot(toX, toX);
+				float d = sqrt(d2);
+				float ndl = dot(n, toX) / max(d, 1e-4);
+				if (ndl <= 0.0 || d >= reach)
+					continue;
+				float fall = 1.0 - d / reach;
+				sum += ndl * fall * fall / (d2 + 400.0);
+			}
+			if (sum <= 0.0)
+				continue;
+			sum *= len * lights[k].b.w / float(N);
+			vec3 X = A + AB * rand01(lseed);
+			vec3 toX = X - lo;
+			float d = length(toX);
+			float seen = d > 0.1 ? visibility(lo, toX / d, 0.05, max(d - 1.0, 0.1), false, 1.0) : 1.0;
+			lineLight += lights[k].c.rgb * (sum * seen);
+		}
+		add += texelFetch(colorTex, ivec2(c), 0).rgb * lineLight;
 	}
 
 	// Light from the glowing things (neon bars, lamps): area lights, their whole surface glows.
@@ -1588,7 +1636,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	// The light buffer (see the shader's Lights block): header, emitter colours, lights, emitter
 	// triangles
 	enum LightFlags : u32 { Baked = 1, Ground = 2, Bodies = 4, NetTraced = 8, NetFullRes = 16, Media = 32, Surface = 64 };
-	constexpr size_t MaxLights = 32, EmitColAt = 32, LightsAt = 48, EmitTrisAt = LightsAt + MaxLights * 16;
+	constexpr size_t MaxLights = 64, EmitColAt = 32, LightsAt = 48, EmitTrisAt = LightsAt + MaxLights * 16;
 	std::vector<float> lightData(EmitTrisAt + 768 * 4);
 	u32 lightCount = 0;
 	auto addLight = [&](u32 type, const glm::vec3& pos, const glm::vec3& axis, float cosOuter, const glm::vec3& color, u32 flags,
@@ -1724,6 +1772,19 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 			});
 		beamsOn = true;
 	}
+	// Glowing lines (the stage's neon bars, rows of lamps): one light per segment
+	if (stage != nullptr && courtFrame && (fxBits & 8))
+		for (const RtLineLightDef& line : stage->lines)
+		{
+			const size_t n = line.points.size();
+			const glm::vec3 color = glm::vec3(line.color[0], line.color[1], line.color[2]) * line.intensity;
+			for (size_t i = 0; i + 1 < n || (line.closed && i < n && n > 2); i++)
+			{
+				const glm::vec3 a = worldToView(line.points[i]), b = worldToView(line.points[(i + 1) % n]);
+				// (a in pos, b in axis with the width; reach in the radius slot)
+				addLight(3, a, b, line.width, color, Surface, line.reach, 0.f, 0, 0.f);
+			}
+		}
 	lightData[0] = (float)lightCount;
 	// emitters: their light is added times the pixel's colour (needs the colour: bounce light on)
 	if (fxBits & 8)

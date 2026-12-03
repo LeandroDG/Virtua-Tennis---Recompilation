@@ -85,6 +85,15 @@ void debugCapture(const rend_context& ctx)
 		return;
 	fprintf(f, "# TA geometry unprojected to view space, frame %u\n", FrameCount);
 	fprintf(f, "# fx %f fy %f cx %f cy %f, %zu vertices\n", fx, fy, cx, cy, ctx.verts.size());
+	// the world frame (RtCamera::world): view = R p + t, R row-major then t (in view space, before the
+	// OBJ's y and w flips)
+	if (cam.worldValid)
+	{
+		fprintf(f, "# world");
+		for (int k = 0; k < 12; k++)
+			fprintf(f, " %f", cam.world[k]);
+		fprintf(f, "\n");
+	}
 
 	// All vertices, in TA order. OBJ indices are 1-based.
 	for (const Vertex& v : ctx.verts)

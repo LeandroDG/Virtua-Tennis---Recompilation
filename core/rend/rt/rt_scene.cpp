@@ -108,6 +108,20 @@ RtStageDef stage(const json& j)
 			d.reach = value(e, "reach", 60.f);
 			s.emitters.push_back(d);
 		}
+	if (j.contains("lines"))
+		for (const json& l : j["lines"])
+		{
+			RtLineLightDef d;
+			if (l.contains("points"))
+				for (const json& p : l["points"])
+					d.points.push_back({ p[0].get<float>(), p[1].get<float>(), p[2].get<float>() });
+			d.closed = value(l, "closed", false);
+			d.color = vec3(l, "color", { 1.f, 1.f, 1.f });
+			d.intensity = value(l, "intensity", 1.f);
+			d.width = value(l, "width", 5.f);
+			d.reach = value(l, "reach", 60.f);
+			s.lines.push_back(d);
+		}
 	if (j.contains("drop"))
 		for (const json& d : j["drop"])
 			s.drop.push_back(polyMatch(d));

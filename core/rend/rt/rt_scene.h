@@ -69,6 +69,19 @@ struct RtEmitterDef
 	float reach = 60.f;
 };
 
+// Glowing lines (neon bars, rows of lamps), declared in world space: their whole length lights the
+// surroundings (analytic along the line, shadows from a ray per segment). The light per unit length
+// is colour x intensity x width (the bar's height, view units).
+struct RtLineLightDef
+{
+	std::vector<std::array<float, 3>> points;
+	bool closed = false;
+	std::array<float, 3> color { 1.f, 1.f, 1.f };
+	float intensity = 1.f;
+	float width = 5.f;
+	float reach = 60.f;
+};
+
 // Beams of light in the air (single scattering), each a narrow cone from `from` towards each aim
 struct RtBeamDef
 {
@@ -96,6 +109,7 @@ struct RtStageDef
 	enum Sun { Game, Bodies, Off } sun = Game;
 	std::vector<RtLightDef> lights;
 	std::vector<RtEmitterDef> emitters;
+	std::vector<RtLineLightDef> lines;
 	std::vector<RtPolyMatch> drop;		// polygons dropped from the frame (painted light pools...)
 	RtMediaDef media;
 };

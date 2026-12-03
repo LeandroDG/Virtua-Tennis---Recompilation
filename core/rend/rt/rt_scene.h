@@ -86,6 +86,14 @@ struct RtLightingDef
 	// the ground's colour (linear) for the light it bounces up onto players and objects (relight)
 	std::array<float, 3> groundAlbedo { 0.15f, 0.15f, 0.15f };
 	std::array<float, 2> farFade { 600.f, 900.f };	// view distances where relight fades to the game's image
+	// haze (relight): the stage's lights scattered towards the eye along each view ray (their cones,
+	// a forward lobe: halos looking towards them), and what lies further fades into it. density: per
+	// world unit (0: none); scatter: its light's gain; g: the forward lobe; maxDistance: beyond, the
+	// backdrop gets the same veil
+	float fogDensity = 0.f;
+	float fogScatter = 1.f;
+	float fogG = 0.6f;
+	float fogMaxDistance = 1200.f;
 	// what the ray-traced pass can't relight (punch-through and translucent polygons: the crowd, the
 	// stands' sprites; opaque ones beyond farFade) relit per vertex instead, without shadows: their
 	// vertex colours times our light there over the court's (glows, additive, keep theirs)

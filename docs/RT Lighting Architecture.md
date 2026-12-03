@@ -303,3 +303,31 @@ lights, in linear, and the pixel becomes `albedo x E + S` (albedo = colour / E_g
 
 Known limits: four equal floodlights make faint multiple shadows (physically right, weaker than the
 game's painted blobs); the crowd is relit without shadows; reflections only see what is on screen.
+
+### Exposure over the court, key light, haze, level 5 vs 6 (2026-12-03)
+
+- **Why the shadows were faint**: the exposure was set at the court's centre, the point furthest
+  from every tower. Near the baselines the towers brought 1.5-2x the game's level, past the gain
+  cap (1.8, and the cap on bright pixels): lit and shadowed ground both clipped to the same value,
+  the shadows went flat and the court looked burnt from above. The exposure now looks at a 3 x 5
+  grid over the court and blends its mean to its brightest point (`VNBA_RT_CALIB`, default 0.7):
+  nothing on the court goes far over the game's level, the falloff stays (darker towards the far
+  end), and each tower's shadow keeps its share.
+- **Key light**: with two equal near towers each one fills the other's shadow (a 22% dip). Tokyo
+  now has a key tower (1.8, 0.9, 0.45, 0.35 per mirrored copy): one clear shadow, a second one
+  lighter, the far ones faint. Indoor arenas stay more even (VT1 1.3/1.3/1.0/1.0, VT2
+  1.6/1.0/0.7/0.6), with more light off the roof and walls (`skyLevel` 0.15/0.12): close-ups facing
+  away from the key light went dark otherwise.
+- **Haze** (`lighting.fog`: `density` per world unit, `scatter`, `g`, `maxDistance`;
+  `VNBA_RT_FOG=<density>`): the stage's lights scattered towards the eye along each view ray (6
+  jittered samples, their cones and falloff, unshadowed, Henyey-Greenstein lobe), the surface behind
+  dimmed by the transmittance; none in the first 3-15 m (no veil on the lens, no glare blob next
+  to a near tower). Tokyo 0.0006 / 6, indoor 0.0003 / 4. The composition now also darkens where the
+  result is below colour x gain (haze, shoulder): colour x mul + add equals it exactly.
+- **Level 5 vs 6**: level 5 is direct light (sky, sun, spots, lines, emitters) plus the light the
+  ground bounces up, analytic, one colour (`groundAlbedo` times our light on the ground below the
+  point, over the lower hemisphere's share); nearby hits only take the sky away. Level 6 traces it:
+  what each hemisphere ray finds up to 40 m brings its albedo times our light there (one light
+  sampled with a shadow ray), and an emissive material's hit brings its own colour as light (the
+  neon rail tints players, boards and boxes green). Differences: colour bleeding (a red shirt on
+  the chin, the green floor on legs and boards), glow from emissive things, shadowed bounce.

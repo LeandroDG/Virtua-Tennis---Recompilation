@@ -108,6 +108,14 @@ RtStageDef stage(const json& j)
 		s.lighting.relightVertices = value(g, "relightVertices", false);
 		s.lighting.vertexFacing = value(g, "vertexFacing", s.lighting.vertexFacing);
 		s.lighting.vertexMaxDistance = value(g, "vertexMaxDistance", s.lighting.vertexMaxDistance);
+		if (g.contains("fog"))
+		{
+			const json& f = g["fog"];
+			s.lighting.fogDensity = value(f, "density", s.lighting.fogDensity);
+			s.lighting.fogScatter = value(f, "scatter", s.lighting.fogScatter);
+			s.lighting.fogG = value(f, "g", s.lighting.fogG);
+			s.lighting.fogMaxDistance = value(f, "maxDistance", s.lighting.fogMaxDistance);
+		}
 		if (g.contains("farFade"))
 			s.lighting.farFade = { g["farFade"][0].get<float>(), g["farFade"][1].get<float>() };
 	}

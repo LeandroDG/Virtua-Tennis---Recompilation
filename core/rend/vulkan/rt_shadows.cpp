@@ -70,7 +70,7 @@ const uint LIGHT_BAKED = 1u, LIGHT_GROUND = 2u, LIGHT_BODIES = 4u, LIGHT_NET = 8
 // h7.w = first alpha-tested caster's triangle in the net's geometry (after the net and its tape),
 // h3.w = alpha-tested casters' triangle count
 layout (set = 0, binding = 7, std430) readonly buffer Lights { vec4 h0, h1, h2, h3, prevRow0, prevRow1, prevRow2, h7;
-	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; vec4 mats[34]; };
+	vec4 emitCol[4]; Light lights[64]; vec4 emitTri[768]; vec4 mats[35]; };
 // the opaque polygons' index ranges (triangle slots from triPrefix; pad0: material, see mats)
 struct CasterRange { uint first; uint count; uint idxPrefix; uint triPrefix; uint flags; uint mat; uint pad1; uint pad2; };
 layout (set = 0, binding = 15, std430) readonly buffer CasterRanges { CasterRange cranges[]; };
@@ -352,6 +352,9 @@ vec3 beams(vec3 dir, float tEnd, float jitter)
 	return sum * h0.z * h3.rgb;
 }
 
+// (traceHit's last hit: its primitive and geometry, for its material)
+int lastHitPrim = -1, lastHitGeom = -1;
+
 // Closest opaque hit along a ray: distance (or -1) and the hit triangle's normal facing the ray
 float traceHit(vec3 origin, vec3 dir, float tMin, float tMax, out vec3 nh)
 {
@@ -363,6 +366,8 @@ float traceHit(vec3 origin, vec3 dir, float tMin, float tMax, out vec3 nh)
 	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT)
 		return -1.0;
 	int prim = rayQueryGetIntersectionPrimitiveIndexEXT(rq, true);
+	lastHitPrim = prim;
+	lastHitGeom = rayQueryGetIntersectionGeometryIndexEXT(rq, true);
 	vec3 v[3];
 	for (int k = 0; k < 3; k++)
 	{
@@ -380,6 +385,7 @@ float traceHit(vec3 origin, vec3 dir, float tMin, float tMax, out vec3 nh)
 // The material of the opaque surface seen at P (a ray from the eye: the triangle there, its
 // polygon's range, the range's material): 0 none or not opaque, k the stage's material k - 1 + 1
 // (index in mats, 2 vec4 each; mats[0..1] is the ground's)
+int materialOfPrim(uint prim);
 int materialAt(vec3 P)
 {
 	float d = length(P);
@@ -391,7 +397,12 @@ int materialAt(vec3 P)
 	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT
 			|| rayQueryGetIntersectionGeometryIndexEXT(rq, true) != 0)
 		return 0;
-	uint prim = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+	return materialOfPrim(uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true)));
+}
+
+// The material of an opaque triangle (geometry 0): its polygon's range's
+int materialOfPrim(uint prim)
+{
 	// the last range starting at or before it
 	int lo = 0, hi = cranges.length() - 1;
 	while (lo < hi)
@@ -453,6 +464,49 @@ vec3 ownLightAt(vec3 X, vec3 nX)
 			E += Ik * (cone * ndl * lightAtt(k, d2));
 	}
 	return E;
+}
+
+// Relight's haze along the view ray to distance tEnd (the eye at the origin): the stage's lights
+// scattered towards the eye (their cones and distance, unshadowed, Henyey-Greenstein lobe mats[34].z),
+// out: the transmittance to tEnd. 6 jittered samples, the temporal pass averages.
+vec3 hazeAlong(vec3 dir, float tEnd, float jitter, out float Tr)
+{
+	const float sigma = mats[34].x;
+	Tr = 1.0;
+	if (sigma <= 0.0)
+		return vec3(0.0);
+	tEnd = min(tEnd, mats[34].w);
+	Tr = exp(-sigma * tEnd);
+	const int N = 6;
+	const float dt = tEnd / float(N);
+	const float g = mats[34].z;
+	vec3 sum = vec3(0.0);
+	for (int i = 0; i < N; i++)
+	{
+		float t = (float(i) + jitter) * dt;
+		vec3 X = dir * t;
+		vec3 Ex = vec3(0.0);
+		for (int k = 0; k < int(h0.x); k++)
+		{
+			if ((uint(lights[k].c.w) & LIGHT_SURFACE) == 0u || lights[k].a.w != 0.0)
+				continue;
+			const vec3 Ik = lights[k].c.rgb;
+			if (Ik.r + Ik.g + Ik.b <= 0.0)
+				continue;
+			vec3 toL = lights[k].a.xyz - X;
+			float d2 = dot(toL, toL);
+			vec3 Lk = toL * inversesqrt(d2);
+			float cone = lights[k].b.w > -1.0 ? smoothstep(lights[k].b.w, lights[k].d.w, dot(-Lk, lights[k].b.xyz)) : 1.0;
+			if (cone <= 0.0)
+				continue;
+			float ct = dot(dir, Lk);
+			float phase = 0.0796 * (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * ct, 1.5);
+			Ex += Ik * (cone * phase * lightAtt(k, d2));
+		}
+		// (none in the first metres: a veil right at the lens, a glare blob next to a near tower)
+		sum += Ex * (exp(-sigma * t) * smoothstep(30.0, 150.0, t));
+	}
+	return sum * (sigma * mats[34].y * dt);
 }
 
 // Closest hit distance along a ray, or -1
@@ -844,13 +898,24 @@ void main()
 				vec3 Lh;
 				if (mode == 1)
 				{
-					// its albedo (from the screen) times our light there, unshadowed
-					float eGameH = clamp(min(1.0, amb + max(0.0, dot(nh, Ls))), max(amb, 0.25), 1.0);
-					vec3 albedoH = onScreen ? min(pow(hitColor / eGameH, vec3(2.2)), vec3(0.8)) : vec3(0.12);
-					Lh = albedoH * ownLightAt(X, nh);
+					// relight without path tracing: a nearby hit only takes the sky away (the light
+					// bounced off the ground comes in analytically below, one colour, mats[32])
+					indirect += wHit * mats[30].rgb * 0.15;
+					continue;
 				}
 				else
 				{
+					// a glowing surface (an emissive material: neon, signs): its own light, its colour on
+					// the screen as radiance (the scale of the glowing lines, mats[31].w)
+					if (onScreen && lastHitGeom == 0 && lastHitPrim >= 0)
+					{
+						int hm = materialOfPrim(uint(lastHitPrim));
+						if (hm > 0 && mats[hm * 2].w > 0.5)
+						{
+							indirect += wHit * min(pow(hitColor, vec3(2.2)) * mats[31].w, vec3(4.0));
+							continue;
+						}
+					}
 					float ndlH = dot(nh, Ls);
 					float eGameH = clamp(min(1.0, amb + max(0.0, ndlH)), max(amb, 0.25), 1.0);
 					vec3 albedoH = onScreen ? min(pow(hitColor / eGameH, vec3(2.2)), vec3(0.8)) : vec3(0.12);
@@ -905,7 +970,19 @@ void main()
 		}
 		// (weaker on players and objects: their flat triangles would show)
 		if (mode >= 1)
+		{
 			E += mats[30].rgb * (skySeen / float(RAYS)) + indirect / float(RAYS);
+			// relight (level 5): the light the ground bounces up, analytic: its albedo (mats[32]) times
+			// our light on it below this point, over the lower hemisphere's share of this normal (none
+			// on the ground itself). Level 6 traces it (above).
+			if (mode == 1 && GROUND.z > 0.0)
+			{
+				vec3 Pg = P - UP.xyz * (dot(P, UP.xyz) - GROUND.x);
+				float below = 0.5 - 0.5 * dot(nr, UP.xyz);
+				if (below > 0.01)
+					E += mats[32].rgb * ownLightAt(Pg, UP.xyz) * (below * (1.0 - horizontal) * min(skySeen / float(RAYS) + 0.25, 1.0));
+			}
+		}
 		else
 		{
 			// Occlusion takes away the sky's part of the game's light (its ambient level), all of it
@@ -1109,11 +1186,21 @@ void main()
 		float gainCap = mix(clamp(0.95 / max(cmax, 1e-3), 1.0, 3.0), 1.0, smoothstep(0.6, 0.85, cmax));
 		m = min(m, vec3(gainCap));
 		vec3 x = pow(colour, vec3(2.2)) * pow(m, vec3(2.2)) + S;
+		// the haze between the eye and the surface
+		{
+			float Tr;
+			uint fseed = hashU(uint(lc.x) * 5303u + uint(lc.y) * 9473u + uint(h2.y) * 2111u + 701u);
+			vec3 haze = hazeAlong(normalize(P), length(P), rand01(fseed), Tr);
+			x = x * Tr + haze;
+		}
 		// (a shoulder: highlights roll off instead of clipping)
 		x = mix(x, 0.7 + 0.3 * (1.0 - exp(-(x - 0.7) / 0.3)), step(0.7, x));
 		vec3 T = pow(x, vec3(1.0 / 2.2));
-		mul *= min(m, vec3(1.0));
-		add += colour * max(m - 1.0, 0.0) + max(T - colour * m, vec3(0.0));
+		// (colour x mul + add = T: where T is darker than colour x m, the haze, the shoulder, both scaled)
+		vec3 base = colour * m;
+		vec3 kd = clamp(T / max(base, vec3(1e-4)), vec3(0.0), vec3(1.0));
+		mul *= min(m, vec3(1.0)) * kd;
+		add += colour * max(m - 1.0, 0.0) * kd + max(T - base, vec3(0.0));
 		// (VNBA_RT_RELIGHTDBG: 1 = E / E_game as grey (0.5 = 1), 2 = S, 3 = material id)
 		if (mats[33].z > 0.5)
 		{
@@ -2680,7 +2767,7 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	enum LightFlags : u32 { Baked = 1, Ground = 2, Bodies = 4, NetTraced = 8, NetFullRes = 16, Media = 32, Surface = 64 };
 	constexpr size_t MaxLights = 64, EmitColAt = 32, LightsAt = 48, EmitTrisAt = LightsAt + MaxLights * 16,
 			MatsAt = EmitTrisAt + 768 * 4;
-	std::vector<float> lightData(MatsAt + 34 * 4);
+	std::vector<float> lightData(MatsAt + 35 * 4);
 	// materials: 0 the ground's, k the stage's polygon material k - 1; (roughness, F0, reflection,
 	// emissive), (unused). Then (mats[30], mats[31]) = relight's sky light (rgb), its sun (rgb, the
 	// game's direction; w = glowing lines' scale), see RtLightingDef
@@ -2701,6 +2788,12 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 		lightData[MatsAt + 32 * 4 + 1] = lt.groundAlbedo[1];
 		lightData[MatsAt + 32 * 4 + 2] = lt.groundAlbedo[2];
 		lightData[MatsAt + 32 * 4 + 3] = lt.minDistance;
+		// mats[34]: the haze (density, scatter, g, max distance); VNBA_RT_FOG=<density> overrides
+		static const float fogEnv = getenv("VNBA_RT_FOG") != nullptr ? (float)atof(getenv("VNBA_RT_FOG")) : -1.f;
+		lightData[MatsAt + 34 * 4] = fogEnv >= 0.f ? fogEnv : lt.fogDensity;
+		lightData[MatsAt + 34 * 4 + 1] = lt.fogScatter;
+		lightData[MatsAt + 34 * 4 + 2] = lt.fogG;
+		lightData[MatsAt + 34 * 4 + 3] = lt.fogMaxDistance;
 		static const float relightDbg = getenv("VNBA_RT_RELIGHTDBG") != nullptr ? (float)atoi(getenv("VNBA_RT_RELIGHTDBG")) : 0.f;
 		lightData[MatsAt + 33 * 4 + 2] = relightDbg;
 		static const float farBody = getenv("VNBA_RT_FARBODY") != nullptr ? (float)atof(getenv("VNBA_RT_FARBODY")) : 1.f;
@@ -2821,7 +2914,11 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	const float skyLevel = lighting.skyLevel >= 0.f ? lighting.skyLevel
 			: std::clamp(0.4f * std::pow(std::max(cam.ambient, 0.f), 2.2f) / std::max(target, 1e-3f), 0.03f, 0.5f);
 	const glm::vec3 skyLight = glm::vec3(lighting.sky[0], lighting.sky[1], lighting.sky[2]) * (skyLevel * target / skyLum);
-	float stageLightsRaw = 0.f;		// their unshadowed light on the court's centre, before scaling
+	float stageLightsRaw = 0.f;		// their unshadowed light on the court, before scaling (see below)
+	// the court's points the exposure looks at (world units: the court is ~110 x 238): the centre
+	// alone is the darkest spot, the baselines near the towers would be 2x over and clip
+	struct CalibLight { glm::vec3 pos, axis, color; float cosOuter, cosInner, nearLimit; bool aim; };
+	std::vector<CalibLight> calibLights;
 	if (stage != nullptr && courtFrame && shadows)
 		for (const RtLightDef& def : stage->lights)
 		{
@@ -2836,21 +2933,42 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 				const float cosInner = def.hasAim ? std::cos(glm::radians(def.inner)) : 1.f;
 				const int mi = (sx < 0.f ? 1 : 0) | (sz < 0.f ? 2 : 0);
 				const glm::vec3 color = glm::vec3(def.color[0], def.color[1], def.color[2]) * (def.intensity * def.intensities[mi]);
-				// unshadowed light at the centre (normal up), for the exposure
-				const glm::vec3 toL = pos - centre;
-				const float nearLimit = std::max(def.radius, lighting.minDistance);
-				const float d2 = std::max(glm::dot(toL, toL), nearLimit * nearLimit);
-				const glm::vec3 Lk = toL / std::sqrt(glm::dot(toL, toL));
-				float cone = 1.f;
-				if (def.hasAim)
-				{
-					const float t = std::clamp((glm::dot(-Lk, axis) - cosOuter) / std::max(cosInner - cosOuter, 1e-4f), 0.f, 1.f);
-					cone = t * t * (3.f - 2.f * t);
-				}
-				stageLightsRaw += (0.2126f * color.r + 0.7152f * color.g + 0.0722f * color.b) * cone * std::max(glm::dot(Lk, upDir), 0.f) / d2;
+				calibLights.push_back({ pos, axis, color, cosOuter, cosInner, std::max(def.radius, lighting.minDistance), def.hasAim });
 				addLight(0, pos, axis, cosOuter, color, flags, def.radius, def.share, render.shadowRaysPerLight, cosInner);
 			});
 		}
+	// Exposure: the unshadowed light (normal up) over a grid of the court, blended from its mean to
+	// its brightest point (VNBA_RT_CALIB, default 0.7): the court keeps the game's level where the
+	// towers light it most instead of going over it there (shadows survive, nothing clips)
+	if (!calibLights.empty())
+	{
+		static const float calibMax = getenv("VNBA_RT_CALIB") != nullptr ? (float)atof(getenv("VNBA_RT_CALIB")) : 0.7f;
+		float sum = 0.f, best = 0.f;
+		int count = 0;
+		for (float x : { -50.f, 0.f, 50.f })
+			for (float z : { -115.f, -60.f, 0.f, 60.f, 115.f })
+			{
+				const glm::vec3 X = worldToView({ x, 0.f, z });
+				float e = 0.f;
+				for (const CalibLight& l : calibLights)
+				{
+					const glm::vec3 toL = l.pos - X;
+					const float d2 = std::max(glm::dot(toL, toL), l.nearLimit * l.nearLimit);
+					const glm::vec3 Lk = toL / std::sqrt(glm::dot(toL, toL));
+					float cone = 1.f;
+					if (l.aim)
+					{
+						const float t = std::clamp((glm::dot(-Lk, l.axis) - l.cosOuter) / std::max(l.cosInner - l.cosOuter, 1e-4f), 0.f, 1.f);
+						cone = t * t * (3.f - 2.f * t);
+					}
+					e += (0.2126f * l.color.r + 0.7152f * l.color.g + 0.0722f * l.color.b) * cone * std::max(glm::dot(Lk, upDir), 0.f) / d2;
+				}
+				sum += e;
+				best = std::max(best, e);
+				count++;
+			}
+		stageLightsRaw = glm::mix(sum / (float)count, best, std::clamp(calibMax, 0.f, 1.f));
+	}
 	// (scaled so that the stage's lights bring the rest of the court's light)
 	const bool sunLights = stage == nullptr || stage->sun == RtStageDef::Game;
 	{

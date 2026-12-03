@@ -17,6 +17,8 @@
 #pragma once
 #include "types.h"
 
+struct RtSceneDef;
+
 // Camera data for ray tracing, taken from the game's own draw calls (see aot_rt_capture.cpp)
 struct RtCamera
 {
@@ -28,13 +30,9 @@ struct RtCamera
 	// colour. ambient 1 means no directional light.
 	float ambient = 1.f;
 	float lightColor[3] { 1.f, 1.f, 1.f };
-	// Floodlit stages (night courts): the game bakes one shadow per floodlight. Their positions in
-	// the court's frame (x across the court along the net, y along the court from the net, z up,
-	// in view-space units: ~10 per metre), placed symmetrically (+-x, +-y), and w = the share of
-	// the ground's light each one gives (how dark one of its shadows is). 0 lights: the game's
-	// directional light only.
-	u32 floodlights = 0;
-	float flood[4][4] {};
+	// the stage (court) being played, from the scene config's stage address (-1: none known, the
+	// scene's default stage applies)
+	int stage = -1;
 	// World space: the static world's model space (court, stands, ground are modelled in it and drawn
 	// with the same matrix). world[12] maps a world point p to view space: view = R p + t, R = the
 	// 3x3 row-major in world[0..8] (rows: view x, y, w; it carries the model scale), t = world[9..11].
@@ -76,6 +74,5 @@ void aot_rt_frame(bool rayTracing, const void *key);
 bool aot_rt_is_net(u32 tsp, u32 tcw);
 // The polygon (opaque list) is the net's tape: a thin caster traced with the net at full resolution
 bool aot_rt_is_net_tape(u32 tsp, u32 tcw);
-// The polygon glows (floodlit courts: neon bars, lamps): its light's colour (linear, times
-// intensity) and reach (view-space units). opaque: the polygon's list.
-bool aot_rt_emitter(u32 tsp, u32 tcw, bool opaque, float color[3], float& reach);
+// The running game's ray-traced lighting scene (core/rend/rt/rt_scene.h), nullptr if none
+const RtSceneDef *aot_rt_scene();

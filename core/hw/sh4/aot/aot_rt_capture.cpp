@@ -27,6 +27,8 @@
 #include "hw/sh4/sh4_mem.h"
 #include "hw/pvr/Renderer_if.h"
 #include "hw/pvr/ta_ctx.h"
+#include "rend/rt/rt_scene.h"
+#include <atomic>
 #include "oslib/oslib.h"
 #include "cfg/option.h"
 #include <algorithm>
@@ -55,31 +57,11 @@ struct GameAddresses
 	const char *game;
 	u32 drawModelA, drawModelB;
 	u32 lightDir;
-	// the court net: translucent, alpha-textured mesh (TSP and TCW, the texture's address)
-	u32 netTsp, netTcw;
-	// its tape (white band along the top): opaque, TSP and TCW
-	u32 tapeTsp, tapeTcw;
-	// the current court (u32, 0: none known)
-	u32 courtId;
 };
+// (everything else game specific, polygons and stages, is in the scene config: rt_scene.h)
 constexpr GameAddresses Games[] {
-	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700, 0x9400225b, 0xd0101d5c, 0x2008a45b, 0xc8101f08, 0x0C172FB4 },
-	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338, 0x9400225b, 0xd011d800, 0x2008a45b, 0xc81d1e00, 0 },
-};
-// Floodlit courts: four light towers at the corners, (+-x, +-y, height) in the court's frame
-// (view-space units, ~10 per metre). Fitted to the game's own baked shadows (four per player,
-// their directions and lengths: median direction error 2.5 deg over 74 shadows of a rally).
-// Virtua Tennis 2 courts: 0 clay, 1 hard, 2 hard (OPEL), 3 grass, 4 the final, on a Tokyo rooftop
-// at night.
-struct FloodlitCourt
-{
-	const char *game;
-	u32 court;
-	float x, y, height;
-	float share;	// of the ground's light, per tower
-};
-constexpr FloodlitCourt FloodlitCourts[] {
-	{ "vtenis2c", 4, 152.f, 175.f, 165.f, 0.25f },
+	{ "vtenis2c", 0x0C0D3EC0, 0x0C0D3F30, 0x0C1CD700 },
+	{ "vtennis",  0x0C0A2F30, 0x0C0A2FA0, 0x0C233338 },
 };
 // First 32 bytes of both wrappers (position-independent code, identical in both games)
 constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60, 0x22, 0x4F, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
@@ -87,6 +69,8 @@ constexpr u8 DrawModelASig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x03, 0x6E, 0x42, 0x60,
 constexpr u8 DrawModelBSig[32] { 0x0F, 0xC7, 0xE6, 0x2F, 0x22, 0x4F, 0x03, 0x6E, 0x42, 0x60, 0x00, 0x88, 0xE5, 0x55, 0x08, 0x8F,
 		0x01, 0x88, 0xE6, 0x53, 0x0B, 0x43, 0xE8, 0x5E, 0x0B, 0x4E, 0x01, 0xE4, 0x26, 0x4F, 0x0B, 0x00 };
 const GameAddresses *gameAddr = &Games[0];
+// the running game's scene (set when ray tracing attaches to it, read by both threads)
+std::atomic<const RtSceneDef *> scene { nullptr };
 
 std::vector<u32> frames;
 std::string dir;
@@ -275,25 +259,15 @@ void updateCamera(const Sh4Context *ctx)
 	live.ambient = guestFloat(gameAddr->lightDir - 8);
 	for (int k = 0; k < 3; k++)
 		live.lightColor[k] = guestFloat(gameAddr->lightDir + 0x30 + k * 4);
-	live.floodlights = 0;
-	static const bool floodOff = getenv("VNBA_RT_FLOOD") != nullptr && atoi(getenv("VNBA_RT_FLOOD")) == 0;
-	if (gameAddr->courtId != 0 && !floodOff)
+	// the stage being played (VNBA_RT_FLOOD=0: always the default stage, for comparisons)
+	live.stage = -1;
+	static const bool stageOff = getenv("VNBA_RT_FLOOD") != nullptr && atoi(getenv("VNBA_RT_FLOOD")) == 0;
+	const RtSceneDef *sc = scene.load();
+	if (sc != nullptr && sc->stageAddr != 0 && !stageOff)
 	{
-		u32 court;
-		memcpy(&court, &mem_b[gameAddr->courtId & RAM_MASK], sizeof(court));
-		for (const FloodlitCourt& f : FloodlitCourts)
-			if (f.court == court && strcmp(f.game, gameAddr->game) == 0)
-			{
-				static const float share = getenv("VNBA_RT_FLOOD_SHARE") ? (float)atof(getenv("VNBA_RT_FLOOD_SHARE")) : -1.f;
-				for (int i = 0; i < 4; i++)
-				{
-					live.flood[i][0] = (i & 1) ? -f.x : f.x;
-					live.flood[i][1] = (i & 2) ? -f.y : f.y;
-					live.flood[i][2] = f.height;
-					live.flood[i][3] = share >= 0.f ? share : f.share;
-				}
-				live.floodlights = 4;
-			}
+		u32 stage;
+		memcpy(&stage, &mem_b[sc->stageAddr & RAM_MASK], sizeof(stage));
+		live.stage = (int)stage;
 	}
 	live.valid = true;
 	liveCaptured = true;
@@ -302,148 +276,116 @@ void updateCamera(const Sh4Context *ctx)
 
 // Baked shadows: the game draws its own shadows as textured translucent polygons on the ground.
 // With ray-traced shadows they would darken twice, so those strips are dropped from the TA
-// stream. Signatures are TSP:TCW pairs (hex); VNBA_RT_DROP=tsp:tcw,... overrides the list.
+// stream, as are the stage's other dropped polygons (painted light pools...). The signatures come
+// from the scene config; VNBA_RT_DROP=tsp[:tcw],... (hex) overrides the baked shadow list.
 namespace
 {
-struct PolySignature
-{
-	u32 tsp;
-	u32 tcw = 0;			// 0: any texture
-	bool darkPacked = false;	// packed colours (PCW col type 0) that are dark only
-	bool dark = false;			// dark vertex colours only (any colour type)
-	// small strips (under ~25 cm): the ball's shadow, a dark disc right under it. Dropped too (the
-	// ray-traced ones show, faint); VNBA_RT_KEEP_BALL=1 keeps the game's.
-	bool keepSmall = false;
-};
-std::vector<PolySignature> dropSignatures;
+std::vector<RtPolyMatch> envDrop;
 bool dropBakedShadows = false;
 // the camera of the list being parsed (render thread)
 RtCamera dropCamera;
-bool requireUserClip = false;
 void (*prevPolyHook)(Vertex *v, u32 count, u32 listType, PolyParam *pp);
+
+bool dropStrip(const RtPolyMatch& sig, const RtSceneDef *sc, const Vertex *v, u32 count, const PolyParam *pp)
+{
+	auto colourSum = [&] {
+		u32 sum = 0;
+		for (u32 i = 0; i < count; i++)
+			sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
+		return sum;
+	};
+	// the same blending is used by logos (intensity colours) and light glows (bright)
+	if (sig.darkPacked && (pp->pcw.Col_Type != 0 || colourSum() >= 64 * 3 * count))
+		return false;
+	if (sig.dark && colourSum() >= 32 * 3 * count)
+		return false;
+	// the ball's shadow (a small dark disc under it, under ~25 cm), kept if the config says so
+	if (sig.ball && sc != nullptr && sc->render.keepBallShadow && dropCamera.valid && count > 0)
+	{
+		// size in view space: screen extent * w / focal length
+		float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y, z = 0.f;
+		for (u32 i = 0; i < count; i++)
+		{
+			x0 = std::min(x0, v[i].x);
+			x1 = std::max(x1, v[i].x);
+			y0 = std::min(y0, v[i].y);
+			y1 = std::max(y1, v[i].y);
+			z = std::max(z, v[i].z);
+		}
+		const float w = z > 0.f ? 1.f / z : 0.f;
+		if (std::max((x1 - x0) / dropCamera.fx, (y1 - y0) / dropCamera.fy) * w < 2.5f)
+			return false;
+	}
+	return true;
+}
 
 void rtPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 {
 	if (prevPolyHook != nullptr)
 		prevPolyHook(v, count, listType, pp);
-	if (!dropBakedShadows || listType != ListType_Translucent || pp->count == 0)
+	const RtSceneDef *sc = scene.load();
+	if (!dropBakedShadows || listType != ListType_Translucent || pp->count == 0 || sc == nullptr)
 		return;
 	// Virtua Tennis 2: 3D scene only, its polygons use user tile clipping (inside), 2D logos with
 	// the same blending don't
-	if (requireUserClip && ((pp->pcw.full >> 16) & 3) != 2)
+	if (sc->bakedShadowsNeedUserClip && ((pp->pcw.full >> 16) & 3) != 2)
 		return;
-	// Floodlit courts (Virtua Tennis 2, Tokyo): the light pools the game paints on the ground in
-	// front of the neon bars; the bars' real light replaces them (see aot_rt_emitter)
-	if (dropCamera.floodlights > 0 && pp->tsp.full == 0x9401a45b && pp->tcw.full == 0xd0150300)
+	const int list = RtPolyMatch::Translucent;
+	bool drop = false;
+	for (const RtPolyMatch& sig : sc->stage(dropCamera.stage).drop)
+		if (sig.matches(pp->tsp.full, pp->tcw.full, list))
+			drop = true;
+	if (!drop)
+		for (const RtPolyMatch& sig : envDrop.empty() ? sc->bakedShadows : envDrop)
+			if (sig.matches(pp->tsp.full, pp->tcw.full, list))
+			{
+				drop = dropStrip(sig, sc, v, count, pp);
+				break;
+			}
+	if (drop)
 	{
+		// skip the strip's vertices too
 		pp->first += pp->count;
 		pp->count = 0;
-		return;
-	}
-	for (const PolySignature& sig : dropSignatures)
-		if (pp->tsp.full == sig.tsp && (sig.tcw == 0 || pp->tcw.full == sig.tcw))
-		{
-			if (sig.darkPacked)
-			{
-				// the same blending is used by logos (intensity colours) and light glows (bright)
-				if (pp->pcw.Col_Type != 0)
-					return;
-				u32 sum = 0;
-				for (u32 i = 0; i < count; i++)
-					sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
-				if (sum >= 64 * 3 * count)
-					return;
-			}
-			static const bool keepBall = getenv("VNBA_RT_KEEP_BALL") != nullptr && atoi(getenv("VNBA_RT_KEEP_BALL")) != 0;
-			if (sig.keepSmall && keepBall && dropCamera.valid && count > 0)
-			{
-				// size in view space: screen extent * w / focal length
-				float x0 = v[0].x, x1 = v[0].x, y0 = v[0].y, y1 = v[0].y, z = 0.f;
-				for (u32 i = 0; i < count; i++)
-				{
-					x0 = std::min(x0, v[i].x);
-					x1 = std::max(x1, v[i].x);
-					y0 = std::min(y0, v[i].y);
-					y1 = std::max(y1, v[i].y);
-					z = std::max(z, v[i].z);
-				}
-				const float w = z > 0.f ? 1.f / z : 0.f;
-				if (std::max((x1 - x0) / dropCamera.fx, (y1 - y0) / dropCamera.fy) * w < 2.5f)
-					return;
-			}
-			if (sig.dark)
-			{
-				u32 sum = 0;
-				for (u32 i = 0; i < count; i++)
-					sum += v[i].col[0] + v[i].col[1] + v[i].col[2];
-				if (sum >= 32 * 3 * count)
-					return;
-			}
-			// skip the strip's vertices too
-			pp->first += pp->count;
-			pp->count = 0;
-			return;
-		}
-}
-
-void parseSignatures(const char *list)
-{
-	dropSignatures.clear();
-	for (const char *p = list; p != nullptr && *p; )
-	{
-		char *end;
-		PolySignature sig {};
-		sig.tsp = (u32)strtoul(p, &end, 16);
-		if (*end == ':')
-			sig.tcw = (u32)strtoul(end + 1, &end, 16);
-		dropSignatures.push_back(sig);
-		p = *end ? end + 1 : end;
 	}
 }
 }
 
 void aot_rt_frame(bool rayTracing, const void *key)
 {
-	// Virtua Tennis 2: star shadows of the chairs, umpire chair and ball boys, net and ball boy
-	// shadows (that blending is also used by logos and light glows), player shadows; the ball's
-	// shadow (same blendings as the ball boys', small) can be kept (VNBA_RT_KEEP_BALL)
-	static const std::vector<PolySignature> vt2Shadows {
-		{ 0x941324e4 },
-		{ 0x941804c0, 0, true },
-		{ 0x38080440 }, { 0x6c1804c0, 0, false, false, true }, { 0x381804c0, 0, false, false, true },
-	};
-	// Virtua Tennis: player shadows; projected shadows of the net posts, umpire chair, chairs and
-	// ball boys (black textured polygons on the ground; the same blendings with bright colours are
-	// other things)
-	static const std::vector<PolySignature> vt1Shadows {
-		{ 0x38880440 },
-		{ 0x3819a4db, 0, false, true }, { 0x3819a4e3, 0, false, true },
-		{ 0x381ca4db, 0, false, true }, { 0x381da4e3, 0, false, true },
-		{ 0x941804c0, 0, false, true }, { 0x6c9804c0, 0, false, true },
-		{ 0x9411a4db, 0, false, true }, { 0x9411a4e4, 0, false, true }, { 0x9419a4e4, 0, false, true },
-	};
-	static bool init;
 	static const char *envList = getenv("VNBA_RT_DROP");
-	static const bool envOverride = envList != nullptr && strcmp(envList, "default") != 0;
+	static bool init;
 	if (!init)
 	{
 		init = true;
-		if (envOverride)
-			parseSignatures(envList);
+		if (envList != nullptr && strcmp(envList, "default") != 0)
+			for (const char *p = envList; *p; )
+			{
+				char *end;
+				RtPolyMatch sig;
+				sig.tsp = (u32)strtoul(p, &end, 16);
+				sig.tspMask = 0xffffffff;
+				if (*end == ':')
+				{
+					sig.tcw = (u32)strtoul(end + 1, &end, 16);
+					sig.tcwMask = 0xffffffff;
+				}
+				envDrop.push_back(sig);
+				p = *end ? end + 1 : end;
+			}
 	}
+	// the scene: also without ray tracing (VNBA_RT_DROP=default checks the drop list alone)
 	static std::string lastGame;
 	const std::string game = aot_game_id();
 	if (game != lastGame)
 	{
 		lastGame = game;
-		requireUserClip = game == "vtenis2c";
-		if (!envOverride)
-			dropSignatures = game == "vtenis2c" ? vt2Shadows : game == "vtennis" ? vt1Shadows : std::vector<PolySignature>();
+		scene = rt_scene(game);
 	}
 	// (not when the game has no directional light: ray tracing draws no shadows then, keep its own)
 	const RtCamera cam = aot_rt_camera(key);
 	dropCamera = cam;
-	dropBakedShadows = (rayTracing ? cam.valid && cam.ambient < 0.99f : envList != nullptr) && !dropSignatures.empty();
+	dropBakedShadows = (rayTracing ? cam.valid && cam.ambient < 0.99f : envList != nullptr) && scene.load() != nullptr;
 	// keep the hook chained, the widescreen patches may reinstall theirs
 	if (dropBakedShadows && vnba_poly_hook != rtPolyHook)
 	{
@@ -518,35 +460,19 @@ u32 aot_rt_effects()
 
 bool aot_rt_is_net(u32 tsp, u32 tcw)
 {
-	return rtEnabled && tsp == gameAddr->netTsp && tcw == gameAddr->netTcw;
+	const RtSceneDef *sc = scene.load();
+	return rtEnabled && sc != nullptr && sc->net.valid() && sc->net.matches(tsp, tcw, RtPolyMatch::Translucent);
 }
 
 bool aot_rt_is_net_tape(u32 tsp, u32 tcw)
 {
-	return rtEnabled && tsp == gameAddr->tapeTsp && tcw == gameAddr->tapeTcw;
+	const RtSceneDef *sc = scene.load();
+	return rtEnabled && sc != nullptr && sc->netTape.valid() && sc->netTape.matches(tsp, tcw, RtPolyMatch::Opaque);
 }
 
-bool aot_rt_emitter(u32 tsp, u32 tcw, bool opaque, float color[3], float& reach)
+const RtSceneDef *aot_rt_scene()
 {
-	// Virtua Tennis 2, the Tokyo final: the green neon bars around the court (opaque) and the
-	// lamps along the advertising boards behind both baselines (glow sprites, ~2 m up)
-	struct Emitter { u32 tsp, tcw; bool opaque; float r, g, b, reach; };
-	static const Emitter vt2[] {
-		{ 0x200ca45b, 0xc81a4d00, true, 0.35f, 1.f, 0.35f, 60.f },
-		{ 0x8409a464, 0xc8159800, false, 1.f, 0.92f, 0.78f, 70.f },
-	};
-	if (!rtEnabled || strcmp(gameAddr->game, "vtenis2c") != 0)
-		return false;
-	for (const Emitter& e : vt2)
-		if (e.tsp == tsp && e.tcw == tcw && e.opaque == opaque)
-		{
-			color[0] = e.r;
-			color[1] = e.g;
-			color[2] = e.b;
-			reach = e.reach;
-			return true;
-		}
-	return false;
+	return scene.load();
 }
 
 bool aot_rt_enable(bool enable)
@@ -567,7 +493,10 @@ bool aot_rt_enable(bool enable)
 			enable = false;
 		}
 		else
+		{
 			gameAddr = found;
+			scene = rt_scene(id);
+		}
 	}
 	rtEnabled = enable;
 	{

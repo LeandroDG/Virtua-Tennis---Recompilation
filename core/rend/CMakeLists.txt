@@ -5,6 +5,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         osd.h
         rt/rt_debug.cpp
         rt/rt_debug.h
+        rt/rt_scene.cpp
+        rt/rt_scene.h
         sorter.cpp
         sorter.h
         TexCache.cpp

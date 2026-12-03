@@ -26,6 +26,11 @@ cmrc_add_resources(flycast-resources
         resources/picture/f355_print_template.png)
 
 cmrc_add_resources(flycast-resources
+        WHENCE resources
+        resources/rt/vtenis2c.json			# ray-traced lighting scenes
+        resources/rt/vtennis.json)
+
+cmrc_add_resources(flycast-resources
         fonts/printer_ascii8x16.bin.zip
         fonts/printer_ascii12x24.bin.zip
         fonts/printer_kanji16x16.bin.zip

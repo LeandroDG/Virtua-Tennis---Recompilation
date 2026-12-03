@@ -1,5 +1,5 @@
 {
-	"comment": "Virtua Tennis 2: ray-traced lighting scene. Polygons are matched by their PVR TSP/TCW words (hex). Positions are in the court frame (x along the net, y along the court from the net, z up), in view-space units (~10 per metre). See docs/RT Lighting Architecture.md.",
+	"comment": "Virtua Tennis 2: ray-traced lighting scene. Polygons are matched by their PVR TSP/TCW words (hex). Positions are in world space, the court model's space: the net's centre on the ground at the origin, x along the net, y up, z down the court, in view-space units (~10 per metre); mirror x/z also places a light at -x/-z. See docs/RT Lighting Architecture.md.",
 	"game": "vtenis2c",
 	"stageAddr": "0x0C172FB4",
 	"stageNames": { "0": "clay", "1": "hard", "2": "hard (OPEL)", "3": "grass", "4": "Tokyo rooftop final (night)" },
@@ -30,7 +30,7 @@
 			"sun": "bodies",
 			"lights": [
 				{ "what": "floodlight towers, fitted to the game's four baked shadows per player (2.5 deg median error)",
-				  "type": "point", "pos": [152, 175, 165], "mirror": "xy", "baked": true, "share": 0.25,
+				  "type": "point", "pos": [152, 165, 175], "mirror": "xz", "baked": true, "share": 0.25,
 				  "radius": 7.5, "shadesBodies": true }
 			],
 			"emitters": [
@@ -46,9 +46,11 @@
 				"density": 0.01,
 				"samples": 3,
 				"color": [1.0, 0.93, 0.8],
+				"core": 4,
+				"nearStart": 50,
 				"beams": [
-					{ "what": "the floodlight towers the game draws at the rooftop's corners", "from": [350, 417, 132], "mirror": "xy",
-					  "halfAngle": 5, "aims": [[-30, -60, 0], [30, -50, 0], [30, 60, 0]] }
+					{ "what": "the floodlight towers the game draws at the rooftop's corners", "from": [350, 132, 417], "mirror": "xz",
+					  "halfAngle": 5, "aims": [[-30, 0, -60], [30, 0, -50], [30, 0, 60]] }
 				]
 			},
 			"materials": []

@@ -19,7 +19,8 @@ game still looks identical.
 **From the recompile builder.** The release package ships these scripts in `builder/textures`. When
 `builder/models/4x-UltraSharpV2.safetensors` is present (and `codeformer.pth` for the faces) and a Python 3
 with torch and spandrel is found, `build_game.ps1` / `build_game.sh` run `build_pack.py` for each game at
-the end of the recompile and install into `data/textures`. Otherwise the step is skipped with a hint; the
+the end of the recompile, install into `data/textures` and, when at least one pack succeeds, set
+`rend.CustomTextures = yes` in `emu.cfg` (preload is left as it is). Otherwise the step is skipped with a hint; the
 game works the same. Measured on an RTX GPU: about 40 minutes for both games from scratch. The upscale is
 cached in `builder/textures_work/<game>` (`up_*`, `cells_*`), so a rebuild only redoes the quick steps.
 

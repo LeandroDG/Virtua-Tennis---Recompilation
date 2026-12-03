@@ -127,15 +127,26 @@ rm -rf builder/gen builder/obj	# generated sources contain code derived from the
 # xxhash, opencv-python, spandrel_extra_arches for faces; builder/models/4x-UltraSharpV2.safetensors, optionally codeformer.pth for faces).
 if [ $COMPILE_ONLY = 0 ] && [ -f builder/textures/build_pack.py ]; then
 	if [ -f builder/models/4x-UltraSharpV2.safetensors ] && python3 -c "import torch, spandrel" 2>/dev/null; then
+		any_ok=0
 		for id in "${games[@]}"; do
 			zip="roms/$id.zip"; [ -f "$zip" ] || zip="$id.zip"
 			say "Generando texturas HD de $id (GPU: ~20 min, CPU: varias horas)..." "Building HD textures for $id (GPU: ~20 min, CPU: several hours)..."
 			face=(); [ -f builder/models/codeformer.pth ] && face=(--face-model builder/models/codeformer.pth)
 			python3 builder/textures/build_pack.py "$zip" --data data --model builder/models/4x-UltraSharpV2.safetensors \
 				--work "builder/textures_work/$id" "${face[@]}" \
+				&& any_ok=1 \
 				|| echo "   Texturas HD de $id: fallaron, el juego funciona igual. / HD textures for $id: failed, the game works anyway."
 		done
-		echo "   Activa 'Custom Textures' en Video (F10 las alterna). / Turn on 'Custom Textures' in Video settings (F10 toggles them)."
+		if [ $any_ok = 1 ]; then
+			# turn on Custom Textures in emu.cfg (next to the executable; [config] section), preload stays as it is
+			[ -f emu.cfg ] || : > emu.cfg
+			awk 'function put() { print "rend.CustomTextures = yes"; done = 1 }
+				/^\[/ { if (sec == "config" && !done) put(); sec = ($0 ~ /^\[config\][ \t\r]*$/) ? "config" : ""; print; next }
+				sec == "config" && /^[ \t]*rend\.CustomTextures[ \t]*=/ { if (!done) put(); next }
+				{ print }
+				END { if (!done) { if (sec != "config") print "[config]"; put() } }' emu.cfg > emu.cfg.tmp && mv emu.cfg.tmp emu.cfg
+			echo "   Texturas HD activadas (F10 las alterna). / HD textures turned on (F10 toggles them)."
+		fi
 	else
 		echo "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder/models y Python 3 con torch y spandrel (ver builder/textures/README.md)."
 		echo "   HD textures (optional): needs 4x-UltraSharpV2.safetensors in builder/models and Python 3 with torch and spandrel (see builder/textures/README.md)."

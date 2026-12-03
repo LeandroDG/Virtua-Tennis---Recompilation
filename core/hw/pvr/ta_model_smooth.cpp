@@ -73,6 +73,7 @@ struct RawStrip
 	std::vector<RawVertex> v;
 	bool translucent = false;
 	bool overlay = false;	// translucent or punch-through: may be a decal
+	bool noNormals = false;	// some vertex has no usable normal (see parseModel)
 };
 
 // at most this many vertices per model (the biggest stadium models have ~10000)
@@ -127,6 +128,7 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 					RawStrip next;
 					next.translucent = strip.translucent;
 					next.overlay = strip.overlay;
+					// (each triangle of a list is checked on its own)
 					strips->push_back(std::move(strip));
 					strip = std::move(next);
 				}
@@ -150,7 +152,16 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 				{
 					float f[6];
 					memcpy(f, &mem_b[rec & RAM_MASK], sizeof(f));
-					strip.v.push_back({ { f[0], f[1], f[2] }, { f[3], f[4], f[5] } });
+					// pre-lit parts keep their colour where the normal would be (VT2's mouth
+					// insides: 0xFF77xxxx, about -3e38): no normal, and the strip stays as it is
+					V3 n { f[3], f[4], f[5] };
+					const float len2 = n.dot(n);
+					if (!(len2 > 0.25f && len2 < 4.f))
+					{
+						n = { 0.f, 0.f, 0.f };
+						strip.noNormals = true;
+					}
+					strip.v.push_back({ { f[0], f[1], f[2] }, n });
 				}
 			}
 			if (strips != nullptr)
@@ -807,6 +818,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 		strip.count = (u32)raw[s].v.size();
 		strip.translucent = raw[s].translucent;
 		strip.overlay = raw[s].overlay;
+		strip.keepFlat = raw[s].noNormals;
 		for (const RawVertex& rv : raw[s].v)
 		{
 			strip.corners.insert(strip.corners.end(), { rv.p.x, rv.p.y, rv.p.z });
@@ -1186,6 +1198,9 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			// VT1 courts): left as they are, unless they are decals on a curved surface
 			const bool flatShaded = !pp.pcw.Gouraud;
 			if (flatShaded && !s.decal)
+				continue;
+			// no normals to curve it with (and its neighbours keep the edges they share with it straight)
+			if (s.keepFlat)
 				continue;
 			matches.push_back({ &polys, i, found->draw, found->strip, flatShaded });
 			smoothedStrips[found->draw][found->strip] = 1;

@@ -38,6 +38,7 @@ struct ModelSmoothCache
 		bool translucent = false;
 		bool overlay = false;		// translucent or punch-through
 		bool decal = false;			// an overlay lying on the opaque surface: follows it
+		bool keepFlat = false;		// no usable normals (a pre-lit part): left as it is
 		std::vector<Attach> attach;	// decals: per grid point
 		std::vector<u32> cluster;	// per vertex: its normal cluster (averaged normals)
 		std::vector<float> corners;	// original positions (count x 3)

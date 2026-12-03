@@ -9,7 +9,8 @@ Steps (all deterministic for a given ROM, model and GPU):
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
      colorlock    coarse colour from the original, detail from the upscale (no seams between textures)
-  5. facefix.py   player faces only: face model blended over the upscale (with --face-model)
+  5. flags.py     national flags redrawn by code (public-domain designs) in the same cells
+     facefix.py   player faces only: face model blended over the upscale (with --face-model)
   6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sprites get their alpha edge eroded)
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
 """
@@ -35,7 +36,9 @@ def main():
     ap.add_argument('--work', help='work directory (default: next to the ROM)')
     a = ap.parse_args()
     work = a.work or os.path.splitext(os.path.abspath(a.rom))[0] + '-textures'
-    orig, prep, up, final = (os.path.join(work, d) for d in ('orig', 'prep', 'up', 'final'))
+    orig, prep, final = (os.path.join(work, d) for d in ('orig', 'prep', 'final'))
+    # one upscale cache per model, so --skip-existing never reuses another model's results
+    up = os.path.join(work, 'up_' + os.path.splitext(os.path.basename(a.model))[0]) if a.model else None
     run(os.path.join(HERE, 'extract.py'), a.rom, '-o', orig)
     images = orig
     if a.model:
@@ -46,6 +49,7 @@ def main():
         images = final
         if a.face_model:
             run(os.path.join(HERE, 'facefix.py'), orig, final, final, '--model', a.face_model)
+        run(os.path.join(HERE, 'flags.py'), orig, final)
     # the crowd alpha erosion is sized for 4x output; the 1x check pack installs the originals untouched
     extra = ['--erode-alpha', 'kyaku'] if a.model else []
     run(os.path.join(HERE, 'install.py'), orig, images, a.data, *extra)

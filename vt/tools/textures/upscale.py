@@ -21,10 +21,12 @@ import torch
 from PIL import Image
 from spandrel import ModelLoader
 
+DEV = 'cuda' if torch.cuda.is_available() else 'cpu'   # CPU works, much slower
+
 
 def load(path, fp16):
     desc = ModelLoader().load_from_file(path)
-    model = desc.model.eval().cuda()
+    model = desc.model.eval().to(DEV)
     half = fp16 and desc.supports_half
     if half:
         model = model.half()
@@ -35,12 +37,12 @@ def load(path, fp16):
 def run_tiles(model, scale, img, tile, overlap, half):
     """img: float32 HxWx3 in 0..1 -> float32 (H*s)x(W*s)x3"""
     h, w, _ = img.shape
-    t = torch.from_numpy(img).permute(2, 0, 1).unsqueeze(0).cuda()
+    t = torch.from_numpy(img).permute(2, 0, 1).unsqueeze(0).to(DEV)
     t = t.half() if half else t
     if tile <= 0 or (h <= tile and w <= tile):
         out = model(t)
         return out.squeeze(0).permute(1, 2, 0).float().clamp(0, 1).cpu().numpy()
-    out = torch.zeros((1, 3, h * scale, w * scale), dtype=torch.float32, device="cuda")
+    out = torch.zeros((1, 3, h * scale, w * scale), dtype=torch.float32, device=DEV)
     weight = torch.zeros_like(out)
     step = tile - overlap
     ys = list(range(0, max(1, h - overlap), step))
@@ -53,10 +55,10 @@ def run_tiles(model, scale, img, tile, overlap, half):
             # feathered weights so tile seams blend
             ph, pw = piece.shape[2], piece.shape[3]
             ramp = overlap * scale
-            wy = torch.ones(ph, device="cuda")
-            wx = torch.ones(pw, device="cuda")
+            wy = torch.ones(ph, device=DEV)
+            wx = torch.ones(pw, device=DEV)
             if ramp > 0:
-                r = torch.linspace(0.05, 1, ramp, device="cuda")
+                r = torch.linspace(0.05, 1, ramp, device=DEV)
                 if y0 > 0: wy[:ramp] = r
                 if y1 < h: wy[-ramp:] = r.flip(0)
                 if x0 > 0: wx[:ramp] = r
@@ -118,7 +120,9 @@ def main():
         if a.skip_existing and os.path.exists(dst):
             continue
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
-        upscale_image(model, desc.scale, Image.open(src), a.tile, a.overlap, half).save(dst)
+        tmp = dst + '.tmp.png'   # write then rename: an interrupted run leaves no truncated PNG behind
+        upscale_image(model, desc.scale, Image.open(src), a.tile, a.overlap, half).save(tmp)
+        os.replace(tmp, dst)
         n += 1
     print(f"{n} images in {time.time() - t0:.1f} s", flush=True)
 

@@ -19,7 +19,8 @@
 //
 // Virtua Tennis 1 and 2 draw their models (players, rackets, props) with the Sega NAOMI 3D library:
 // a model is a 24-byte header followed by meshes (PCW/ISP/TSP/TCW, bounding sphere, texture,
-// colours, byte size at +0x4C) whose triangle strips hold 32-byte vertices (position, unit normal,
+// colours, byte size at +0x4C) whose triangle strips (or triangle lists: strip header bit 3) hold
+// 32-byte vertices (position, unit normal,
 // UV; the lowest bit of x is set) or 8-byte references to an earlier vertex (x even, then a byte
 // offset). The library transforms them with XMTRX, which maps model space to (w, x*w, y*w) of the
 // 640x480 frame, lights them and sends one TA strip per model strip.
@@ -95,14 +96,24 @@ bool parseModel(u32 addr, std::vector<RawStrip> *strips, u32 *endAddr)
 		const u32 end = s + size;
 		while (s < end)
 		{
-			const u32 count = rd32(s + 4);
-			if (count == 0 || count > 4096)
+			// header bit 3: a list of separate triangles (count = triangles), each sent to the TA
+			// as its own 3-vertex strip; otherwise one strip of count vertices
+			const bool triList = rd32(s) & 8;
+			const u32 count = rd32(s + 4) * (triList ? 3 : 1);
+			if (count == 0 || count > 3 * 4096)
 				return false;
 			s += 8;
 			RawStrip strip;
 			strip.translucent = ((pcw >> 24) & 7) == ListType_Translucent;
 			for (u32 i = 0; i < count; i++)
 			{
+				if (triList && i > 0 && i % 3 == 0 && strips != nullptr)
+				{
+					RawStrip next;
+					next.translucent = strip.translucent;
+					strips->push_back(std::move(strip));
+					strip = std::move(next);
+				}
 				u32 rec = s;
 				if (rd32(s) & 1)
 					s += 32;
@@ -165,8 +176,8 @@ u64 modelSmoothHash(u32 addr)
 		const u32 end = s + size;
 		while (s < end)
 		{
-			const u32 count = rd32(s + 4);
-			if (count == 0 || count > 4096)
+			const u32 count = rd32(s + 4) * ((rd32(s) & 8) ? 3 : 1);
+			if (count == 0 || count > 3 * 4096)
 				return 0;
 			mix(count);
 			s += 8;
@@ -928,9 +939,10 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		PolyParam& pp = polys[i];
 		if (pp.count < 3)
 			continue;
-		// flat-shaded strips take each triangle's colour from its last vertex: every sub-triangle
-		// gets that colour, so the shading stays exactly the original one
-		const bool flatShaded = !pp.pcw.Gouraud;
+		// flat-shaded strips are hard-surface scenery meant to look faceted (the planters along the
+		// VT1 courts): left as they are
+		if (!pp.pcw.Gouraud)
+			continue;
 		const Vertex v0 = ctx.verts[pp.first];
 		const Vertex vl = ctx.verts[pp.first + pp.count - 1];
 		const Candidate *found = nullptr;
@@ -971,6 +983,10 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			continue;
 		const float *m = draws[found->draw].m;
 		const int n = model.level;
+		const ModelSmoothDraw& dr = draws[found->draw];
+		const bool relightOn = dr.lit;
+		const V3 lightDir { dr.light[0], dr.light[1], dr.light[2] };
+		auto intensity = [&](const V3& nrm) { return std::min(1.f, dr.ambient + std::max(0.f, nrm.dot(lightDir))); };
 		// a decal on a triangle whose seam is curved this frame follows that curve too
 		const float *decalGrid = nullptr;
 		if (s.decal && !curvedSeams.empty())
@@ -1042,7 +1058,15 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			const Vertex& A = ctx.verts[pp.first + i0];
 			const Vertex& B = ctx.verts[pp.first + i1];
 			const Vertex& C = ctx.verts[pp.first + i2];
-			const Vertex& Cl = ctx.verts[pp.first + k + 2];	// the triangle's last vertex
+			// relighting: the game's intensity at the corners, from their normals
+			const bool doLight = relightOn && !s.translucent;
+			V3 NA {}, NB {}, NC {};
+			float IA = 1.f, IB = 1.f, IC = 1.f;
+			if (doLight)
+			{
+				NA = at(s.normals, i0); NB = at(s.normals, i1); NC = at(s.normals, i2);
+				IA = intensity(NA); IB = intensity(NB); IC = intensity(NC);
+			}
 			grid.resize(gridSize);
 			bool ok = true;
 			for (int r = 0; r <= n && ok; r++)
@@ -1057,10 +1081,19 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 						break;
 					}
 					grid[gi] = lerp3(A, B, C, u, v, w);
-					if (flatShaded)
+					if (doLight)
 					{
-						memcpy(grid[gi].col, Cl.col, 4);
-						memcpy(grid[gi].spc, Cl.spc, 4);
+						// the colour interpolated from the corners carries their lighting: rescale it
+						// to the intensity of the smoothly interpolated normal at this point
+						V3 nrm = NA * u + NB * v + NC * w;
+						const float len = std::sqrt(nrm.dot(nrm));
+						const float linear = IA * u + IB * v + IC * w;
+						if (len > 0.f && linear > 0.05f)
+						{
+							const float scale = std::clamp(intensity(nrm * (1.f / len)) / linear, 0.5f, 2.f);
+							for (int ch = 0; ch < 3; ch++)
+								grid[gi].col[ch] = (u8)std::min(255.f, grid[gi].col[ch] * scale + 0.5f);
+						}
 					}
 					grid[gi].x = p.x;
 					grid[gi].y = p.y;

@@ -421,9 +421,16 @@ void measureBulge(ModelSmoothCache& cache, int n)
 		}
 	}
 	cache.bulge = bulge;
-	cache.thickness = hi.x >= lo.x ? std::min({ hi.x - lo.x, hi.y - lo.y, hi.z - lo.z }) : 0.f;
-	// bodies curve by up to ~30 % of their thickness; a folded towel ~45 %, a racket frame ~75 %
-	cache.tooCurved = cache.thickness > 0.f && bulge > MaxBulgeRatio * cache.thickness;
+	if (!(hi.x >= lo.x))
+		return;
+	float side[3] { hi.x - lo.x, hi.y - lo.y, hi.z - lo.z };
+	std::sort(side, side + 3);
+	cache.thickness = side[0];
+	// Bodies curve by up to ~30 % of their thickness. A wide slab curving more swells like a cushion
+	// (the folded towel on the VT1 bench: 0.9 x 4.3 x 4.4, ~45 %); a long thin object only becomes
+	// a rounder tube (a racket frame: 0.4 x 3 x 7.1, ~75 %), which is kept.
+	const bool slab = side[2] < 2.f * side[1];
+	cache.tooCurved = slab && cache.thickness > 0.f && bulge > MaxBulgeRatio * cache.thickness;
 }
 }
 

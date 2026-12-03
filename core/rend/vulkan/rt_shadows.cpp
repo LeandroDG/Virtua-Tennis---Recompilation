@@ -61,7 +61,7 @@ layout (set = 0, binding = 10, std430) readonly buffer Ground { vec4 gUp; vec4 g
 layout (push_constant) uniform pushBlock
 {
 	vec4 pixToPvrX;		// pvr.x = dot(xyz, (pixel.x, pixel.y, 1))
-	vec4 pixToPvrY;
+	vec4 pixToPvrY;		// w: cone radius of the sun rays on players and objects
 	vec4 proj;			// fx, fy, cx, cy
 	vec4 light;			// xyz: direction towards the light, w: shadow strength on non-horizontal surfaces
 	vec4 up;			// world up direction, w = 1 if known
@@ -380,10 +380,11 @@ void main()
 		// rotated per pixel (4x4 Bayer) so that neighbouring pixels sample different directions
 		vec3 t1 = normalize(abs(L.x) < 0.9 ? cross(L, vec3(1, 0, 0)) : cross(L, vec3(0, 1, 0)));
 		vec3 t2 = cross(L, t1);
-		const int RAYS = 4;
-		// Players and objects: a wider cone (softer shadow), and close hits are skipped: their
-		// low-poly faces near the light's grazing angle would show their facets
-		const float coneRadius = mix(0.05, 0.012, horizontal);
+		// Players and objects: a much wider cone (soft shadows, like the game's own shading: in the
+		// close-ups of the player cards sharp ones looked harsh), with more rays for it; and close
+		// hits are skipped: their low-poly faces near the light's grazing angle would show their facets
+		const int RAYS = horizontal < 1.0 ? 8 : 4;
+		const float coneRadius = mix(pc.pixToPvrY.w, 0.012, horizontal);
 		const float tMin = mix(0.8, 0.02, horizontal);
 		// On non-horizontal surfaces only close occluders count (an arm or a racket on the body,
 		// ~1.5 m): backdrops (e.g. the photos behind the player cards) would show far shadows
@@ -1925,7 +1926,10 @@ void VulkanRTShadows::apply(vk::CommandBuffer cmdBuffer, vk::Image colorImage, v
 	pc.proj[0] = cam.fx; pc.proj[1] = cam.fy; pc.proj[2] = cam.cx; pc.proj[3] = cam.cy;
 	pc.light[0] = cam.light[0]; pc.light[1] = cam.light[1]; pc.light[2] = cam.light[2];
 	// sun shadows on non-horizontal surfaces (players, objects)
-	pc.light[3] = (effects & 2) ? 1.f : 0.f;
+	// at 60% (the light the sky and the court bounce onto them), and soft: a cone of ~11 deg (full
+	// strength and 3 deg looked harsh in the close-ups of the player cards)
+	pc.light[3] = (effects & 2) ? 0.6f : 0.f;
+	pc.pixToPvrY[3] = 0.2f;
 	pc.up[0] = cam.up[0]; pc.up[1] = cam.up[1]; pc.up[2] = cam.up[2];
 	// horizontal receivers only when this frame's up direction is well established (in close-ups a
 	// backdrop could pass for the ground)

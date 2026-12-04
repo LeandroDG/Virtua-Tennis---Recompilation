@@ -53,6 +53,7 @@ button_list[] =
 	{ EMU_BTN_FFORWARD, "emulator", "btn_fforward" },
 	{ EMU_BTN_HDTEXTURES, "emulator", "btn_hd_textures" },
 	{ EMU_BTN_SMOOTHING, "emulator", "btn_smoothing" },
+	{ EMU_BTN_HIDE_HUD, "emulator", "btn_hide_hud" },
 	{ DC_AXIS_LT, "compat", "btn_trigger_left" },
 	{ DC_AXIS_RT, "compat", "btn_trigger_right" },
 	{ DC_AXIS_LT2, "compat", "btn_trigger2_left" },

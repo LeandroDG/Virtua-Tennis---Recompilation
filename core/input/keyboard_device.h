@@ -67,6 +67,7 @@ public:
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
 		set_button(EMU_BTN_HDTEXTURES, 67);		// F10
 		set_button(EMU_BTN_SMOOTHING, 61);		// F4
+		set_button(EMU_BTN_HIDE_HUD, 63);		// F6
 
 		dirty = false;
 	}
@@ -84,6 +85,7 @@ protected:
 	{
 		bool added = addDefaultKey("HdTexturesKeyAdded", EMU_BTN_HDTEXTURES, 67);	// F10
 		added |= addDefaultKey("SmoothingKeyAdded", EMU_BTN_SMOOTHING, 61);		// F4
+		added |= addDefaultKey("HideHudKeyAdded", EMU_BTN_HIDE_HUD, 63);		// F6
 		if (added)
 			save_mapping();
 	}

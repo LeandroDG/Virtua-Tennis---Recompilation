@@ -51,23 +51,25 @@ FACES = {
     '3958c584bb041534': (96, 119, 160, 119, 128, 177),
     '692144a4e842a46f': (92, 52, 164, 52, 128, 129),
     # Virtua Tennis, 64x64 faces (the ones the attract close-ups use)
-    'c3cb95a273e922f0': (75, 84, 180, 84, 128, 190),
-    'c073c692db0962b9': (94, 100, 180, 100, 137, 193),
-    '739443cb7eb7aa28': (85, 121, 161, 121, 125, 190),
-    '6a9a3a6a64031ae3': (92, 114, 179, 114, 136, 198),
+    'c3cb95a273e922f0': (91, 108, 163, 109, 128, 190),
+    'c073c692db0962b9': (99, 122, 171, 119, 137, 193),
+    '739443cb7eb7aa28': (94, 126, 160, 127, 125, 190),
+    '6a9a3a6a64031ae3': (100, 119, 174, 119, 136, 198),
     '2f05726eea596d1d': (87, 129, 170, 129, 128, 202),
-    '861953d497920e00': (87, 111, 184, 111, 134, 203),
+    '861953d497920e00': (89, 119, 172, 116, 134, 203),
     'a6bc7fd14621f53a': (78, 91, 178, 91, 128, 187),
     'bc55ebde1c7ec0af': (85, 113, 170, 113, 129, 203),
     '6e0f73ea1a311750': (80, 91, 173, 91, 128, 179),
     # Virtua Tennis, 64x64 player faces in the stage files (the attract close-ups bind these)
-    '0c82066e34fdec4b': (83, 123, 173, 123, 127, 203),
+    '0c82066e34fdec4b': (92, 127, 162, 130, 127, 203),
     '25c94039f8b6749c': (84, 117, 171, 117, 127, 197),
     'e79d407e4178632e': (84, 117, 171, 117, 127, 197),
-    '333812763ce2deec': (81, 117, 175, 117, 133, 191),
-    'e05fb303016954f7': (87, 117, 165, 117, 133, 189),
-    'fb46b28ff39d2159': (75, 127, 178, 127, 128, 203),
+    '333812763ce2deec': (102, 124, 172, 123, 133, 191),
+    'e05fb303016954f7': (102, 123, 170, 122, 133, 189),
+    'fb46b28ff39d2159': (93, 128, 163, 131, 128, 203),
 }
+# 64x64 faces that keep the 50% mix: at 80% the model turns the pale noise on the cheeks into white stubble
+KEEP_HALF = {'25c94039f8b6749c', 'e79d407e4178632e'}
 FFHQ = np.float32([[192.98, 239.95], [318.90, 240.19], [257.2, 371.3]])
 SIMILAR = 0.95
 
@@ -154,7 +156,8 @@ def main():
             # take only the detail from the face model, keep the upscale's colours (skin tone, eye colour)
             s = a.keep_colour * S
             back = back - cv2.GaussianBlur(back, (0, 0), s) + cv2.GaussianBlur(upi[..., :3], (0, 0), s)
-        m = cv2.warpAffine(mask * (a.small_strength if src.shape[0] <= 64 else a.strength), inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
+        small = src.shape[0] <= 64 and f[:-4] not in KEEP_HALF
+        m = cv2.warpAffine(mask * (a.small_strength if small else a.strength), inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
         upi[..., :3] = upi[..., :3] * (1 - m) + back * m
         Image.fromarray(upi.clip(0, 255).round().astype(np.uint8), 'RGBA').save(os.path.join(a.out, f))
     print(len(faces), 'face textures restored into', a.out)

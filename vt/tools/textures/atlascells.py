@@ -47,6 +47,12 @@ def save(im, path):
     os.replace(tmp, path)   # never leave a truncated PNG behind
 
 
+def write_cache(path, cache):
+    with open(path + '.tmp', 'w') as f:
+        json.dump(cache, f, indent=0, sort_keys=True)
+    os.replace(path + '.tmp', path)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('prep'); ap.add_argument('orig'); ap.add_argument('up')
@@ -85,7 +91,7 @@ def main():
         key_in = hashlib.sha256()
         for f in (p, os.path.join(a.up, key)):
             key_in.update(open(f, 'rb').read())
-        key_in.update(json.dumps([sorted(cells), model_id, code_id]).encode())
+        key_in.update(json.dumps([cells, model_id, code_id]).encode())   # list order: overlapping cells paste in it
         digest = key_in.hexdigest()
         written.add(key)
         if cache.get(key) == digest and os.path.exists(os.path.join(a.out, key)):
@@ -117,16 +123,17 @@ def main():
                 if own[..., 3].min() == 255:
                     up[..., 3] = 255   # opaque source cell stays opaque
                 out[y0 * scale:y1 * scale, x0 * scale:x1 * scale] = up
+        # forget the old entry before the PNG changes: a run killed in between must not pair them later
+        cache.pop(key, None)
+        write_cache(cache_path, cache)
         save(out, os.path.join(a.out, key))
         cache[key] = digest
-        tmp = cache_path + '.tmp'
-        json.dump(cache, open(tmp, 'w'), indent=0, sort_keys=True)
-        os.replace(tmp, cache_path)
+        write_cache(cache_path, cache)
     for f in os.listdir(a.out):   # atlases no longer listed (tool update) must not linger
         if f.endswith('.png') and f not in written:
             os.remove(os.path.join(a.out, f))
             cache.pop(f, None)
-    json.dump({k: v for k, v in cache.items() if k in written}, open(cache_path, 'w'), indent=0, sort_keys=True)
+    write_cache(cache_path, {k: v for k, v in cache.items() if k in written})
     print(len(written), 'atlases re-upscaled cell by cell into', a.out)
 
 

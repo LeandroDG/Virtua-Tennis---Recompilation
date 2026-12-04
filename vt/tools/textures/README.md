@@ -69,7 +69,8 @@ affine transform from three points (eyes and mouth centre, listed per face in `F
 original 256x256 texture), restored, and mapped back. Colour variants and copies of a listed face are found
 by image similarity and reuse its points (VT2: 18 faces -> 40 textures; VT1: 8).
 
-Defaults: CodeFormer fidelity 1.0, blended at 50% inside an oval mask, and only the detail is taken from
+Defaults: CodeFormer fidelity 1.0, blended at 50% inside an oval mask (80% on VT1's 64x64 faces, where the
+plain upscale has only smudges for eyes; `KEEP_HALF` lists the two that stay at 50%), and only the detail is taken from
 the model: colours below 2 original texels come from the upscale, so skin tone and eye colour do not
 change. At full strength the models make the faces generic (green eyes turn blue, faces get airbrushed).
 One VT1 face (`71ab7f7becf8a55e`) is left out: the model painted glasses on it.

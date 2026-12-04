@@ -1,12 +1,13 @@
 """Restore the player face textures with a face model (CodeFormer / GFPGAN) on top of the 4x upscale.
 
-  python facefix.py <orig dir> <upscaled dir> <out dir> --model codeformer.pth [--fidelity 1.0] [--strength 0.5]
+  python facefix.py <orig dir> <upscaled dir> <out dir> --model codeformer.pth [--fidelity 1.0] [--strength 0.5] [--small-strength 0.8]
 
 Only the textures listed in FACES are touched; everything else (hands, bodies, clothes) keeps the general
 upscale. Each face is mapped onto the FFHQ 512x512 layout with an affine transform from three points (eyes
 and mouth centre, measured on the 256x256 original), restored, warped back onto the upscaled texture and
-blended in with a feathered oval mask. The face textures are front-facing photos stretched to fit the head
-mesh UVs; the affine transform undoes that stretch for the model and puts it back afterwards.
+blended in with a feathered oval mask (stronger on the 64x64 faces: there the plain upscale has only smudges
+for eyes, and an even mix shows a sharp eye over a blurred one; KEEP_HALF lists the exceptions). The face textures are front-facing photos
+stretched to fit the head mesh UVs; the affine transform undoes that stretch for the model and puts it back afterwards.
 
 FACES is keyed by the decoded image name extract.py writes (xxh64 of the original texture), so it depends
 only on the ROM. Colour variants of the same face (texture_player_c_*, copies in stage files) are found by
@@ -50,23 +51,25 @@ FACES = {
     '3958c584bb041534': (96, 119, 160, 119, 128, 177),
     '692144a4e842a46f': (92, 52, 164, 52, 128, 129),
     # Virtua Tennis, 64x64 faces (the ones the attract close-ups use)
-    'c3cb95a273e922f0': (75, 84, 180, 84, 128, 190),
-    'c073c692db0962b9': (94, 100, 180, 100, 137, 193),
-    '739443cb7eb7aa28': (85, 121, 161, 121, 125, 190),
-    '6a9a3a6a64031ae3': (92, 104, 179, 104, 136, 193),
+    'c3cb95a273e922f0': (91, 108, 163, 109, 128, 190),
+    'c073c692db0962b9': (99, 122, 171, 119, 137, 193),
+    '739443cb7eb7aa28': (94, 126, 160, 127, 125, 190),
+    '6a9a3a6a64031ae3': (100, 119, 174, 119, 136, 198),
     '2f05726eea596d1d': (87, 129, 170, 129, 128, 202),
-    '861953d497920e00': (87, 111, 184, 111, 134, 203),
+    '861953d497920e00': (89, 119, 172, 116, 134, 203),
     'a6bc7fd14621f53a': (78, 91, 178, 91, 128, 187),
     'bc55ebde1c7ec0af': (85, 113, 170, 113, 129, 203),
     '6e0f73ea1a311750': (80, 91, 173, 91, 128, 179),
     # Virtua Tennis, 64x64 player faces in the stage files (the attract close-ups bind these)
-    '0c82066e34fdec4b': (83, 123, 173, 123, 127, 203),
+    '0c82066e34fdec4b': (92, 127, 162, 130, 127, 203),
     '25c94039f8b6749c': (84, 117, 171, 117, 127, 197),
     'e79d407e4178632e': (84, 117, 171, 117, 127, 197),
-    '333812763ce2deec': (81, 117, 175, 117, 133, 191),
-    'e05fb303016954f7': (87, 117, 165, 117, 133, 189),
-    'fb46b28ff39d2159': (75, 127, 178, 127, 128, 203),
+    '333812763ce2deec': (102, 124, 172, 123, 133, 191),
+    'e05fb303016954f7': (102, 123, 170, 122, 133, 189),
+    'fb46b28ff39d2159': (93, 128, 163, 131, 128, 203),
 }
+# 64x64 faces that keep the 50% mix: at 80% the model turns the pale noise on the cheeks into white stubble
+KEEP_HALF = {'25c94039f8b6749c', 'e79d407e4178632e'}
 FFHQ = np.float32([[192.98, 239.95], [318.90, 240.19], [257.2, 371.3]])
 SIMILAR = 0.95
 
@@ -107,6 +110,7 @@ def main():
     ap.add_argument('--model', required=True, help='CodeFormer or GFPGAN weights (spandrel)')
     ap.add_argument('--fidelity', type=float, default=1.0, help='CodeFormer weight: 1 keeps the input face, 0 = most restored')
     ap.add_argument('--strength', type=float, default=0.5, help='blend of the restored face over the upscale (0..1)')
+    ap.add_argument('--small-strength', type=float, default=0.8, help='same, for the 64x64 faces')
     ap.add_argument('--keep-colour', type=float, default=2.0,
                     help='keep colours below this scale (original texels) from the upscale; 0 = model colours')
     a = ap.parse_args()
@@ -125,7 +129,7 @@ def main():
 
     mask = np.zeros((512, 512), np.float32)
     cv2.ellipse(mask, (256, 290), (175, 225), 0, 0, 360, 1, -1)
-    mask = cv2.GaussianBlur(mask, (0, 0), 25) * a.strength
+    mask = cv2.GaussianBlur(mask, (0, 0), 25)
 
     os.makedirs(a.out, exist_ok=True)
     faces = find_faces(a.orig)
@@ -152,7 +156,8 @@ def main():
             # take only the detail from the face model, keep the upscale's colours (skin tone, eye colour)
             s = a.keep_colour * S
             back = back - cv2.GaussianBlur(back, (0, 0), s) + cv2.GaussianBlur(upi[..., :3], (0, 0), s)
-        m = cv2.warpAffine(mask, inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
+        small = src.shape[0] <= 64 and f[:-4] not in KEEP_HALF
+        m = cv2.warpAffine(mask * (a.small_strength if small else a.strength), inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
         upi[..., :3] = upi[..., :3] * (1 - m) + back * m
         Image.fromarray(upi.clip(0, 255).round().astype(np.uint8), 'RGBA').save(os.path.join(a.out, f))
     print(len(faces), 'face textures restored into', a.out)

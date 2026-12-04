@@ -10,13 +10,18 @@ original (bicubic-enlarged): out = up - blur(up) + blur(original). Alpha is kept
 """
 import argparse
 import os
+import sys
 
 import cv2
 import numpy as np
 from PIL import Image
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from pool import pmap  # noqa: E402
+
 
 def lock(prep_path, up_path, out_path, sigma):
+    cv2.setNumThreads(1)   # one file per worker process; no thread oversubscription
     o = np.asarray(Image.open(prep_path).convert('RGBA')).astype(np.float32)
     u = np.asarray(Image.open(up_path).convert('RGBA')).astype(np.float32)
     H, W = u.shape[:2]
@@ -34,12 +39,10 @@ def main():
     ap.add_argument('--sigma', type=float, default=2.0, help='coarse scale, in original pixels')
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    n = 0
-    for f in sorted(os.listdir(a.up)):
-        if f.endswith('.png') and os.path.exists(os.path.join(a.prep, f)):
-            lock(os.path.join(a.prep, f), os.path.join(a.up, f), os.path.join(a.out, f), a.sigma)
-            n += 1
-    print(n, 'textures colour-locked into', a.out)
+    fs = [f for f in sorted(os.listdir(a.up)) if f.endswith('.png') and os.path.exists(os.path.join(a.prep, f))]
+    pmap(lock, [os.path.join(a.prep, f) for f in fs], [os.path.join(a.up, f) for f in fs],
+         [os.path.join(a.out, f) for f in fs], [a.sigma] * len(fs))
+    print(len(fs), 'textures colour-locked into', a.out)
 
 
 if __name__ == '__main__':

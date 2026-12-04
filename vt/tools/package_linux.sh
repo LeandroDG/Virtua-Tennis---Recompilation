@@ -38,7 +38,7 @@ while read -r f; do
 done < "$ROOT/vt/builder/sdk_files.txt"
 mkdir -p "$PKG/builder/textures" "$PKG/builder/models"
 cp "$ROOT"/vt/tools/textures/*.py "$ROOT"/vt/tools/textures/*.json "$ROOT/vt/tools/textures/README.md" "$PKG/builder/textures/"
-echo "Optional HD textures: put 4x-UltraSharpV2.safetensors (and codeformer.pth) here / Texturas HD opcionales: pon aqui 4x-UltraSharpV2.safetensors (y codeformer.pth)" > "$PKG/builder/models/PUT_MODELS_HERE.txt"
+echo "HD texture models: the builder downloads them here on its own. Only for an offline build, put 4x-UltraSharpV2.safetensors (or 4x-UltraSharpV2_Lite.safetensors) and codeformer.pth here first. / Modelos de texturas HD: el builder los descarga aqui solo. Solo para generar sin internet, pon antes aqui 4x-UltraSharpV2.safetensors (o 4x-UltraSharpV2_Lite.safetensors) y codeformer.pth." > "$PKG/builder/models/PUT_MODELS_HERE.txt"
 cp "$ROOT/vt/docs/LEEME-linux.txt" "$ROOT/vt/docs/README-linux.txt" "$PKG/"
 cp "$ROOT/LICENSE" "$PKG/LICENSE.txt"
 echo "Copy vtennis.zip and/or vtenis2c.zip here / Copia aquí vtennis.zip y/o vtenis2c.zip" > "$PKG/roms/PUT_vtennis.zip_vtenis2c.zip_HERE.txt"

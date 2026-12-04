@@ -123,33 +123,140 @@ if [ $COMPILE_ONLY = 0 ]; then
 	printf '%s\n' "${games[@]}" > data/vt_games.txt
 fi
 rm -rf builder/gen builder/obj	# generated sources contain code derived from the games
-# Optional: HD texture packs built from your own ROMs (Python 3 with torch, spandrel, numpy, pillow, scipy,
-# xxhash, opencv-python, spandrel_extra_arches for faces; builder/models/4x-UltraSharpV2.safetensors, optionally codeformer.pth for faces).
-if [ $COMPILE_ONLY = 0 ] && [ -f builder/textures/build_pack.py ]; then
-	if [ -f builder/models/4x-UltraSharpV2.safetensors ] && python3 -c "import torch, spandrel" 2>/dev/null; then
+# HD texture packs built from your own ROMs, with nothing to install by hand.
+# Python with torch: a Python that already has it is used (VT_PYTHON = its python or folder, else python3;
+# missing small packages go to builder/tools/pyextra-*, on PYTHONPATH);
+# when none can use the GPU, a private one for this PC's graphics card is set up once in builder/tools by uv:
+# NVIDIA -> CUDA, AMD RX 7000 / RX 9000 -> ROCm, Intel Arc -> XPU, anything else (Steam Deck too) -> CPU.
+# Models go to builder/models: 4x-UltraSharpV2 on a GPU, the faster 4x-UltraSharpV2_Lite on the CPU,
+# CodeFormer for the player faces (files already there are used as they are). uv, torch, the packages and the models are
+# pinned (single files by sha256); any failure skips the step and the game works the same. VT_NO_HD=1 skips it.
+get_pinned() {	# url file sha256: download once, keep only a file with the expected hash
+	[ -f "$2" ] && [ "$(sha256sum "$2" | cut -d' ' -f1)" = "$3" ] && return 0
+	mkdir -p "$(dirname "$2")"
+	download "$1" "$2.part" || { echo "   $1: download failed"; rm -f "$2.part"; return 1; }
+	[ "$(sha256sum "$2.part" | cut -d' ' -f1)" = "$3" ] || { echo "   $1: sha256"; rm -f "$2.part"; return 1; }
+	mv -f "$2.part" "$2"
+}
+probe() {	# python -> sets p_dev (cuda/xpu/cpu/none) and p_miss (missing pip requirements); fails if it does not run
+	# optional 2nd argument: a folder of added packages, put on PYTHONPATH for this probe
+	local o; o=$(PYTHONPATH="${2:-$PYTHONPATH}" "$1" builder/textures/hdprobe.py 2>/dev/null | grep '^HDPROBE|' | tail -n 1) || true
+	[ -n "$o" ] || return 1
+	o=${o#HDPROBE|}; p_dev=${o%%|*}; p_miss=${o#*|}
+	[ -n "$p_dev" ]
+}
+get_uv() {
+	[ -x builder/tools/uv/uv ] && return 0
+	get_pinned https://github.com/astral-sh/uv/releases/download/0.13.7/uv-x86_64-unknown-linux-gnu.tar.gz builder/tools/uv.tar.gz \
+		c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83 || return 1
+	mkdir -p builder/tools/uv && tar -xzf builder/tools/uv.tar.gz -C builder/tools/uv --strip-components=1 && rm -f builder/tools/uv.tar.gz
+}
+if [ $COMPILE_ONLY = 0 ] && [ -f builder/textures/build_pack.py ] && [ -z "$VT_NO_HD" ]; then
+	uv="$PWD/builder/tools/uv/uv"
+	export UV_PYTHON_INSTALL_DIR="$PWD/builder/tools/python" UV_CACHE_DIR="$PWD/builder/tools/uv-cache"
+	# graphics card -> which torch build can use it
+	gpus=$( (lspci 2>/dev/null || true) | grep -iE 'vga|3d|display' || true)
+	kind=cpu
+	if command -v nvidia-smi >/dev/null || printf '%s' "$gpus" | grep -qi nvidia; then kind=nvidia
+	elif printf '%s' "$gpus" | grep -qiE 'navi 3[123]|navi 4[48]|rx 7[0-9]00|rx 9[0-9]{3}'; then kind=amd
+	elif printf '%s' "$gpus" | grep -qiE 'intel.*(arc|dg2|battlemage)'; then kind=intel; fi
+	# 1) a Python that already has torch: VT_PYTHON, the private ones from an earlier run, python3
+	cands=()
+	if [ -n "$VT_PYTHON" ]; then
+		for p in "$VT_PYTHON" "$VT_PYTHON/bin/python" "$VT_PYTHON/bin/python3"; do [ -f "$p" ] && [ -x "$p" ] && { cands+=("$p"); break; }; done
+	fi
+	envpy="$PWD/builder/tools/pyenv/bin/python"
+	[ -x "$envpy" ] && cands+=("$envpy")
+	command -v python3 >/dev/null && cands+=(python3)
+	py=; dev=; extra=
+	for c in "${cands[@]}"; do
+		probe "$c" || continue
+		[ "$p_dev" = none ] && continue
+		# a CPU torch is only worth it on a PC without a usable card, or when it is our own env (set up before for
+		# this card, and torch could not use it: no point in downloading it again)
+		[ "$p_dev" = cpu ] && [ $kind != cpu ] && [ "$c" != "$envpy" ] && continue
+		[ "$p_dev" = cpu ] && [ -n "$py" ] && continue	# one CPU fallback is enough
+		x=
+		if [ -n "$p_miss" ]; then
+			# torch works but small packages are missing: they go to builder/tools/pyextra-<id>, one folder per
+			# Python, used through PYTHONPATH (that Python is left untouched; --no-deps never replaces its torch)
+			base=$("$c" -c 'import sys; print(sys.executable)' 2>/dev/null) || true
+			[ -n "$base" ] || continue
+			x="$PWD/builder/tools/pyextra-$(printf '%s' "$base" | md5sum | cut -c1-8)"
+			miss="$p_miss"
+			if ! { [ -d "$x" ] && probe "$c" "$x" && [ -z "$p_miss" ]; }; then
+				{ get_uv && "$uv" pip install --quiet --no-deps --target "$x" --python "$base" $miss; } || continue
+				{ probe "$c" "$x" && [ -z "$p_miss" ] && [ "$p_dev" != none ]; } || continue
+			fi
+		fi
+		if [ "$p_dev" != cpu ]; then py="$c"; dev="$p_dev"; extra="$x"; break; fi
+		[ -z "$py" ] && { py="$c"; dev="$p_dev"; extra="$x"; }
+	done
+	if [ -n "$extra" ]; then export PYTHONPATH="$extra"; fi
+	if [ -z "$py" ]; then
+		# 2) none: set up the private one for this graphics card
+		case $kind in
+			nvidia) what="PyTorch con CUDA (NVIDIA), ~3 GB|PyTorch with CUDA (NVIDIA), ~3 GB"; tv=torch==2.11.0; idx=cu128;;
+			amd) what="PyTorch con ROCm (AMD), ~4 GB|PyTorch with ROCm (AMD), ~4 GB"; tv=torch==2.14.1; idx=rocm7.2;;
+			intel) what="PyTorch con XPU (Intel Arc), ~3 GB|PyTorch with XPU (Intel Arc), ~3 GB"; tv=torch==2.15.0; idx=xpu;;
+			*) what="PyTorch para CPU (sin placa compatible: más lento), ~300 MB|PyTorch for the CPU (no supported graphics card: slower), ~300 MB"; tv=torch==2.15.0; idx=cpu;;
+		esac
+		say "Texturas HD: se va a descargar ${what%%|*}, en builder/tools (sólo la primera vez). Para usar un Python que ya tenga torch: VT_PYTHON=<carpeta>. Para saltear este paso: VT_NO_HD=1." \
+			"HD textures: downloading ${what##*|}, into builder/tools (first time only). To use a Python that already has torch: VT_PYTHON=<folder>. To skip this step: VT_NO_HD=1."
+		if get_uv && "$uv" venv --quiet --allow-existing --python 3.12 builder/tools/pyenv \
+				&& "$uv" pip install --quiet --python "$envpy" $tv torchvision --index-url https://download.pytorch.org/whl/$idx \
+				&& "$uv" pip install --quiet --python "$envpy" spandrel==0.4.1 spandrel_extra_arches==0.2.0 safetensors==0.8.0 einops==0.8.2 numpy==2.5.4 pillow==13.0.0 scipy==1.18.1 xxhash==4.1.0 opencv-python-headless==5.1.0.95 \
+				&& probe "$envpy" && [ -z "$p_miss" ]; then
+			py="$envpy"; dev="$p_dev"
+		fi
+	fi
+	rm -rf "$UV_CACHE_DIR" || true	# installed: the cache is just a second copy
+	model=; face=()
+	if [ -n "$py" ]; then
+		[ "$dev" = cpu ] && echo "   Texturas HD en CPU: va a tardar bastante. / HD textures on the CPU: this takes a while."
+		hf=https://huggingface.co/Kim2091/UltraSharpV2/resolve/main
+		full=builder/models/4x-UltraSharpV2.safetensors; lite=builder/models/4x-UltraSharpV2_Lite.safetensors
+		if [ "$dev" != cpu ] && [ -f $full ]; then model=$full
+		elif [ -f $lite ]; then model=$lite
+		elif [ -f $full ]; then model=$full
+		else
+			say "Descargando el modelo de escalado de texturas (sólo la primera vez)..." "Downloading the texture upscale model (first time only)..."
+			if [ "$dev" != cpu ]; then
+				get_pinned $hf/4x-UltraSharpV2.safetensors $full 2b5db674aa8f3864a696dccd1d07d7cc0500fbf220f35044cd30eee9a7f971a7 && model=$full
+			else
+				get_pinned $hf/4x-UltraSharpV2_Lite.safetensors $lite 7a330ef6b7c632477d311ac03499c91c350e35c5986d4a6c295f0628cb871a09 && model=$lite
+			fi
+		fi
+		face=(--face-model builder/models/codeformer.pth)
+		[ -f builder/models/codeformer.pth ] || get_pinned https://github.com/sczhou/CodeFormer/releases/download/v0.1.0/codeformer.pth \
+			builder/models/codeformer.pth 1009e537e0c2a07d4cabce6355f53cb66767cd4b4297ec7a4a64ca4b8a5684b7 || face=()
+	fi
+	if [ -n "$model" ] && [ -n "$py" ]; then
 		any_ok=0
 		for id in "${games[@]}"; do
 			zip="roms/$id.zip"; [ -f "$zip" ] || zip="$id.zip"
 			say "Generando texturas HD de $id (GPU: ~20 min, CPU: varias horas)..." "Building HD textures for $id (GPU: ~20 min, CPU: several hours)..."
-			face=(); [ -f builder/models/codeformer.pth ] && face=(--face-model builder/models/codeformer.pth)
-			python3 builder/textures/build_pack.py "$zip" --data data --model builder/models/4x-UltraSharpV2.safetensors \
+			"$py" builder/textures/build_pack.py "$zip" --data data --model "$model" \
 				--work "builder/textures_work/$id" "${face[@]}" \
 				&& any_ok=1 \
 				|| echo "   Texturas HD de $id: fallaron, el juego funciona igual. / HD textures for $id: failed, the game works anyway."
 		done
 		if [ $any_ok = 1 ]; then
 			# turn on Custom Textures in emu.cfg (next to the executable; [config] section), preload stays as it is
-			[ -f emu.cfg ] || : > emu.cfg
-			awk 'function put() { print "rend.CustomTextures = yes"; done = 1 }
+			[ -f emu.cfg ] || : > emu.cfg || true
+			if awk 'function put() { print "rend.CustomTextures = yes"; done = 1 }
 				/^\[/ { if (sec == "config" && !done) put(); sec = ($0 ~ /^\[config\][ \t\r]*$/) ? "config" : ""; print; next }
 				sec == "config" && /^[ \t]*rend\.CustomTextures[ \t]*=/ { if (!done) put(); next }
 				{ print }
-				END { if (!done) { if (sec != "config") print "[config]"; put() } }' emu.cfg > emu.cfg.tmp && mv emu.cfg.tmp emu.cfg
-			echo "   Texturas HD activadas (F10 las alterna). / HD textures turned on (F10 toggles them)."
+				END { if (!done) { if (sec != "config") print "[config]"; put() } }' emu.cfg > emu.cfg.tmp 2>/dev/null && mv emu.cfg.tmp emu.cfg; then
+				echo "   Texturas HD activadas (F10 las alterna). / HD textures turned on (F10 toggles them)."
+			else
+				echo "   No se pudo escribir emu.cfg: activa Custom Textures en Video. / Could not write emu.cfg: turn on Custom Textures in Video."
+			fi
 		fi
 	else
-		echo "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder/models y Python 3 con torch y spandrel (ver builder/textures/README.md)."
-		echo "   HD textures (optional): needs 4x-UltraSharpV2.safetensors in builder/models and Python 3 with torch and spandrel (see builder/textures/README.md)."
+		echo "   Texturas HD: no se pudo preparar lo necesario (¿conexión a internet?); el juego funciona igual. Vuelve a ejecutar el builder para reintentar."
+		echo "   HD textures: could not set up what they need (internet connection?); the game works the same. Run the builder again to retry."
 	fi
 fi
 say "¡Listo! Ya puedes ejecutar ./VirtuaTennis.sh (o ./VirtuaTennis-Recompiled)" "Done! You can now run ./VirtuaTennis.sh (or ./VirtuaTennis-Recompiled)"

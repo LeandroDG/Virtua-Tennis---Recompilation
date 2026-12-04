@@ -17,6 +17,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "gl4.h"
+#include "rend/depth_tie.h"
 #include "rend/gles/glcache.h"
 #include "rend/gles/naomi2.h"
 
@@ -27,6 +28,9 @@ GLuint geom_fbo[2];
 GLuint stencilTexId;
 GLuint opaqueTexId[2];
 GLuint depthTexId;
+// Copy of the depth pass depth for the colour pass depth tie test
+GLuint depthPassTexId;
+GLuint depthPassFbo;
 GLuint texSamplers[2];
 
 static gl4PipelineShader *gl4GetProgram(bool cp_AlphaTest, bool pp_InsideClipping,
@@ -273,10 +277,21 @@ static void SetGPState(const PolyParam* gp)
 
 	SetCull(gp->isp.CullMode ^ 1);
 
+	// Depth ties of opaque/punch-through GREATER/GEQUAL polygons (see rend/depth_tie.h)
+	const bool depthTie = pass == Pass::Color && Type != ListType_Translucent && depthTieBias() > 0.f
+			&& depthTieApplies(Type == ListType_Punch_Through ? 6 : gp->isp.DepthMode);
+	const float tieBias = depthTie ? depthTieShaderBias(Type == ListType_Opaque, *gp, *gl.rendContext) : 0.f;
+	if (pass == Pass::Color && CurrentShader->depth_tie_bias != -1)
+		glUniform1f(CurrentShader->depth_tie_bias, tieBias);
+
 	//set Z mode, only if required
 	if (Type == ListType_Punch_Through || (pass == Pass::Depth && SortingEnabled))
 	{
 		glcache.DepthFunc(GL_GEQUAL);
+	}
+	else if (tieBias < 0.f)
+	{
+		glcache.DepthFunc(GL_GEQUAL);	// lighter fragment wins ties
 	}
 	else if (Type == ListType_Opaque || (Type == ListType_Translucent && !SortingEnabled))
 	{
@@ -481,6 +496,23 @@ void gl4CreateTextures(int width, int height)
 			throw RendererException("OpenGL framebuffer creation failed");
 		}
 	}
+	if (depthTieBias() > 0.f)
+	{
+		// Same format as the depth pass buffer so that it can be blitted
+		if (depthPassFbo == 0)
+			glGenFramebuffers(1, &depthPassFbo);
+		depthPassTexId = glcache.GenTexture();
+		glBindFramebuffer(GL_FRAMEBUFFER, depthPassFbo);
+		glcache.BindTexture(GL_TEXTURE_2D, depthPassTexId);
+		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+		glcache.TexParameteri(GL_TEXTURE_2D, GL_DEPTH_STENCIL_TEXTURE_MODE, GL_DEPTH_COMPONENT);
+		glTexStorage2D(GL_TEXTURE_2D, 1, gl.mali ? GL_DEPTH24_STENCIL8 : GL_DEPTH32F_STENCIL8, width, height);
+		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, depthPassTexId, 0);
+		if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+			throw RendererException("OpenGL framebuffer creation failed");
+		glCheck();
+	}
 }
 
 void gl4DrawStrips(GLuint output_fbo, int width, int height)
@@ -588,6 +620,22 @@ void gl4DrawStrips(GLuint output_fbo, int width, int height)
 			//
 			// PASS 2: Render OP and PT to fbo
 			//
+			if (depthTieBias() > 0.f)
+			{
+				// Copy the depth pass depth for the depth tie test (see rend/depth_tie.h)
+				glBindFramebuffer(GL_READ_FRAMEBUFFER, geom_fbo[0]);
+				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, depthPassFbo);
+				const bool scissor = glIsEnabled(GL_SCISSOR_TEST);
+				glcache.Disable(GL_SCISSOR_TEST);
+				glcache.DepthMask(GL_TRUE);
+				glBlitFramebuffer(0, 0, width, height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+				if (scissor)
+					glcache.Enable(GL_SCISSOR_TEST);
+				glActiveTexture(GL_TEXTURE7);
+				glBindTexture(GL_TEXTURE_2D, depthPassTexId);
+				glActiveTexture(GL_TEXTURE0);
+				glCheck();
+			}
 			glBindFramebuffer(GL_FRAMEBUFFER, geom_fbo[1]);
 			if (render_pass == 0)
 			{

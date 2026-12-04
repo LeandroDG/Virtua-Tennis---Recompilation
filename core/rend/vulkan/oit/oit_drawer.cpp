@@ -61,6 +61,10 @@ void OITDrawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool 
 			palette_index = float((poly.tcw.PalSelect >> 4) << 8) / 1023.f;
 	}
 
+	float tieBias = 0.f;
+	if (depthTieUsed(listType, pass, poly))
+		tieBias = depthTieShaderBias(listType == ListType_Opaque, poly, *rendContext) < 0.f ? -vkDepthTieBias() : vkDepthTieBias();
+
 	OITDescriptorSets::PushConstants pushConstants = {
 			{
 				(float)scissorRect.offset.x,
@@ -71,6 +75,7 @@ void OITDrawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool 
 			{ poly.tsp.SrcInstr, poly.tsp.DstInstr, 0, 0 },
 			trilinearAlpha,
 			palette_index,
+			tieBias,
 	};
 	if (twoVolumes)
 	{
@@ -122,7 +127,16 @@ void OITDrawer::DrawPoly(const vk::CommandBuffer& cmdBuffer, u32 listType, bool 
 				listType == ListType_Punch_Through);
 	}
 
-	vk::Pipeline pipeline = pipelineManager->GetPipeline(listType, autosort, poly, pass, gpuPalette);
+	vk::Pipeline pipeline;
+	if (tieBias < 0.f && listType == ListType_Opaque && poly.isp.DepthMode != 6)
+	{
+		// Lighter fragment wins depth ties: GEQUAL compare (see rend/depth_tie.h)
+		PolyParam pp = poly;
+		pp.isp.DepthMode = 6;
+		pipeline = pipelineManager->GetPipeline(listType, autosort, pp, pass, gpuPalette);
+	}
+	else
+		pipeline = pipelineManager->GetPipeline(listType, autosort, poly, pass, gpuPalette);
 	cmdBuffer.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline);
 
 	cmdBuffer.drawIndexed(count, 1, first, 0, 0);

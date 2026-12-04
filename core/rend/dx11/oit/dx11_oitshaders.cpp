@@ -314,7 +314,13 @@ cbuffer polyConstantBuffer : register(b1)
 	int use_alpha1;
 	int ignore_tex_alpha0;
 	int ignore_tex_alpha1;
+	float depthTieBias;
 };
+
+#if PASS == PASS_COLOR
+// Final opaque depth of the depth pass, for the depth tie test
+Texture2D<float> depthPassTexture : register(t6);
+#endif
 
 #include "pixel_common.hlsl"
 
@@ -346,6 +352,20 @@ PSO main(in VertexIn inpix)
 #endif
 	PSO pso;
 	pso.z = getFragDepth(inpix.uv.w);
+	#if PASS == PASS_COLOR
+		// Depth ties (see rend/depth_tie.h): a fragment this close to the final depth of the depth pass
+		// takes exactly that depth (bias > 0), or a depth just below it that grows with its brightness (bias < 0),
+		// so the depth compare resolves coplanar polygons by draw order or by brightness
+		float passDepth = 0.f;
+		bool depthTie = false;
+		if (depthTieBias != 0.f)
+		{
+			passDepth = depthPassTexture[uint2(inpix.pos.xy)];
+			depthTie = abs(pso.z - passDepth) <= abs(depthTieBias);
+			if (depthTie)
+				pso.z = passDepth;
+		}
+	#endif
 	#if PASS == PASS_OIT
 		// Manual depth testing
 		float frontDepth = depthTexture[uint2(inpix.pos.xy)].r;
@@ -476,6 +496,8 @@ PSO main(in VertexIn inpix)
 	#endif
 
 	#if PASS == PASS_COLOR 
+		if (depthTie && depthTieBias < 0.f)
+			pso.z = passDepth + depthTieBias * (1.f - saturate(dot(color.rgb, float3(0.299f, 0.587f, 0.114f))));
 		pso.col = color;
 	#elif PASS == PASS_OIT
 		uint2 coords = uint2(inpix.pos.xy);

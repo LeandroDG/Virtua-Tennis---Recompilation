@@ -152,6 +152,11 @@ layout(binding = 5) uniform sampler2D fog_table;
 uniform highp usampler2D shadow_stencil;
 uniform sampler2D DepthTex;
 uniform float trilinear_alpha;
+#if PASS == PASS_COLOR
+// Depth tie test (see rend/depth_tie.h): final opaque depth of the depth pass
+uniform float depth_tie_bias;
+uniform highp sampler2D DepthPassTex;
+#endif
 uniform vec4 fog_clamp_min;
 uniform vec4 fog_clamp_max;
 #if pp_Palette != 0
@@ -271,6 +276,20 @@ uint getNextPixelIndex()
 void main()
 {
 	setFragDepth(vtx_uv.z);
+	#if PASS == PASS_COLOR
+		// Depth ties (see rend/depth_tie.h): a fragment this close to the final depth of the depth pass
+		// takes exactly that depth (bias > 0), or a depth just below it that grows with its brightness (bias < 0),
+		// so the depth compare resolves coplanar polygons by draw order or by brightness
+		float passDepth = 0.0;
+		bool depthTie = false;
+		if (depth_tie_bias != 0.0)
+		{
+			passDepth = texelFetch(DepthPassTex, ivec2(gl_FragCoord.xy), 0).r;
+			depthTie = abs(gl_FragDepth - passDepth) <= abs(depth_tie_bias);
+			if (depthTie)
+				gl_FragDepth = passDepth;
+		}
+	#endif
 	
 	#if PASS == PASS_OIT
 		// Manual depth testing
@@ -424,6 +443,8 @@ void main()
 	//color.rgb=vec3(gl_FragCoord.w * sp_FOG_DENSITY / 128.0);
 	
 	#if PASS == PASS_COLOR 
+		if (depthTie && depth_tie_bias < 0.0)
+			gl_FragDepth = passDepth + depth_tie_bias * (1.0 - clamp(dot(color.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.0));
 		FragColor = color;
 	#elif PASS == PASS_OIT
 		ivec2 coords = ivec2(gl_FragCoord.xy);
@@ -552,6 +573,10 @@ bool gl4CompilePipelineShader(gl4PipelineShader* s, const char *fragment_source 
 		glUniform1i(gu, 2);		// GL_TEXTURE2
 
 	s->trilinear_alpha = glGetUniformLocation(s->program, "trilinear_alpha");
+	s->depth_tie_bias = glGetUniformLocation(s->program, "depth_tie_bias");
+	gu = glGetUniformLocation(s->program, "DepthPassTex");
+	if (gu != -1)
+		glUniform1i(gu, 7);		// GL_TEXTURE7
 	
 	if (s->fog_clamping)
 	{
@@ -684,6 +709,10 @@ struct OpenGL4Renderer : OpenGLRenderer
 		stencilTexId = 0;
 		glcache.DeleteTextures(1, &depthTexId);
 		depthTexId = 0;
+		glcache.DeleteTextures(1, &depthPassTexId);
+		depthPassTexId = 0;
+		glDeleteFramebuffers(1, &depthPassFbo);
+		depthPassFbo = 0;
 		glcache.DeleteTextures(2, opaqueTexId);
 		opaqueTexId[0] = opaqueTexId[1] = 0;
 		glDeleteFramebuffers(2, geom_fbo);
@@ -785,6 +814,11 @@ static void resize(int w, int h)
 		{
 			glcache.DeleteTextures(1, &depthTexId);
 			depthTexId = 0;
+		}
+		if (depthPassTexId != 0)
+		{
+			glcache.DeleteTextures(1, &depthPassTexId);
+			depthPassTexId = 0;
 		}
 		if (opaqueTexId[0] != 0)
 		{

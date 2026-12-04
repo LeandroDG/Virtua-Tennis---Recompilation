@@ -90,6 +90,10 @@ def main():
     mask = np.zeros((512, 512), np.float32)
     cv2.ellipse(mask, (256, 290), (175, 225), 0, 0, 360, 1, -1)
     mask = cv2.GaussianBlur(mask, (0, 0), 25)
+    # the oval reaches past the bottom of the 512 window (chin), and the mask is 0 outside the window when it
+    # is warped back: fade it to 0 over the last 64 rows so the blend has no hard line under the chin
+    t = np.clip((511 - np.arange(512, dtype=np.float32)) / 64, 0, 1)
+    mask *= (t * t * (3 - 2 * t))[:, None]
 
     os.makedirs(a.out, exist_ok=True)
     def restore(src, upi, pts, strength, keep, dedither=0):

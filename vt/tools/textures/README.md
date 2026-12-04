@@ -94,11 +94,18 @@ illustrations, faces cut by an atlas edge, the crowd and camera crew (at 12-17 p
 faces), and `7b71c170` (the model paints glasses on it, whatever the points). Many photos are VQ-compressed,
 so the model sees a lightly blurred copy (0.7 texel), which gives cleaner eyes.
 
+The VQ photos as a whole (VT2: 12, VT1: 1) are also upscaled from a blurred copy (`vqphoto.py`, 1.4 texels,
+`photo_vq_blur` in `faces.json`). VQ stores each 2x2 texel block as one codebook entry, and the model kept
+those blocks as a grid of sharp squares on shirts, arms and hair. At 0.7 and 1.0 texel the blocks still
+showed; at 1.4 they are gone and the name labels stay sharp. The 1555 / 4444 photos have no blocks and keep
+the plain upscale.
+
 All the per-texture data lives in `faces.json`: head points, the 50% exceptions, photo faces and extra heads.
 
 Defaults:
 - CodeFormer fidelity 1.0.
-- Blended at 50% inside an oval mask. VT1's 64x64 faces, the photos and the extra heads use 80%, because
+- Blended at 50% inside an oval mask that fades to 0 before the bottom of the face window (it used to stop
+  there with a hard line under the chin, and could smear whatever lay below in the atlas). VT1's 64x64 faces, the photos and the extra heads use 80%, because
   the plain upscale has only smudges for eyes there; `keep_half` lists the two that stay at 50%.
 - Only the detail is taken from the model: colours below 2 original texels come from the upscale (1 texel
   for photos), so skin tone and eye colour do not change. At full strength the models make the faces generic
@@ -129,6 +136,7 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `alphaprep.py`: colour bleed under transparent pixels before upscaling; 1-bit alpha re-threshold after
 - `upscale.py`: spandrel super-resolution with tiling and alpha
 - `atlascells.py`: sprite/font atlases upscaled cell by cell
+- `vqphoto.py`: blurred copies of the VQ player photos for the upscaler (no 2x2 block grid)
 - `sprite_tables.py`: VT2 sprite rectangles read from the program ROM
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player faces (head textures, menu photos, other characters); data in `faces.json`

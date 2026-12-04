@@ -95,6 +95,8 @@
  "photo_faces_doc": "Player photos (menus, player select): one entry per face, points in pixels of the upright original. Found with OpenCV's YuNet (face_detection_yunet_2023mar, score >= 0.8, face >= 12 px), eye centres corrected by hand where the detector was off, checked one by one (ears, tinted title illustrations (except the two Williams sisters photos of the VT2 title, which keep their tint), faces cut by an atlas edge, crowd and camera crew, and 7b71c170, where the model paints glasses whatever the points, left out). Many are VQ-compressed, so the model sees a copy blurred by photo_dedither texels and photo_keep_colour replaces --keep-colour.",
  "photo_dedither": 0.7,
  "photo_keep_colour": 1.0,
+ "photo_vq_blur_doc": "VQ photos (2x2 texel blocks) are upscaled from a copy blurred by this many texels (vqphoto.py), so the model does not sharpen the block grid. 0.7 and 1.0 still left blocks; 1.4 removes them and keeps the name labels sharp.",
+ "photo_vq_blur": 1.4,
  "photo_faces": {
   "0070eca4b90c9f53": [
    [188.2, 64.7, 229.3, 66.9, 205.4, 112.9]

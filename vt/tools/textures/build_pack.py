@@ -8,6 +8,7 @@ Steps (all deterministic for a given ROM, model and GPU):
   2. alphaprep    bleed colours under transparent pixels
   3. upscale.py   4x super-resolution (skipped without --model: installs the 1x originals)
   3b. atlascells  atlases re-upscaled sprite cell by cell into cells_<model> (no bleed between glyphs)
+  3c. vqphoto     VQ player photos re-upscaled from a blurred copy (no 2x2 block grid)
   4. alphaprep    re-threshold 1-bit alpha cut-outs
      colorlock    coarse colour from the original, detail from the upscale (no seams between textures)
   5. flags.py     national flags redrawn by code (public-domain designs) in the same cells
@@ -57,6 +58,13 @@ def main():
         run(os.path.join(HERE, 'atlascells.py'), prep, orig, up, '--out', cells, '--model', a.model, '--static', static)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, up, final)
         run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, cells, final)   # cell-by-cell atlases over the whole ones
+        # VQ photos: upscaled from a blurred copy; the cache name carries the blur, so a change re-runs them
+        blur = json.load(open(os.path.join(HERE, 'faces.json'), encoding='utf-8'))['photo_vq_blur']
+        vqin = os.path.join(work, 'vqphoto')
+        vqup = '%s_vq%g' % (up, blur)
+        run(os.path.join(HERE, 'vqphoto.py'), orig, prep, vqin)
+        run(os.path.join(HERE, 'upscale.py'), '--model', a.model, '--fp32', '--skip-existing', vqin, '-o', vqup)
+        run(os.path.join(HERE, 'alphaprep.py'), 'post', orig, vqup, final)
         run(os.path.join(HERE, 'colorlock.py'), prep, final, final)
         images = final
         if a.face_model:
@@ -71,7 +79,7 @@ def main():
     extra = ['--erode-alpha', 'kyaku'] if a.model else []
     run(os.path.join(HERE, 'install.py'), orig, images, a.data, *extra)
     # the installed pack is all that is needed; keep only the upscale caches (up_*, cells_*) for re-runs
-    for d in (orig, prep, final):
+    for d in (orig, prep, final, os.path.join(work, 'vqphoto')):
         shutil.rmtree(d, ignore_errors=True)
 
 

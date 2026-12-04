@@ -22,6 +22,7 @@
 
 struct rend_context;
 struct PolyParam;
+struct Vertex;
 
 // One model of the game's 3D library, tessellated once in model space
 struct ModelSmoothCache
@@ -51,13 +52,7 @@ struct ModelSmoothCache
 	};
 	std::vector<Strip> strips;		// all strips of all meshes, in drawing order
 	int level = 1;
-	u32 smoothEdges = 0, creaseEdges = 0;
-	u32 refreshes = 0, refreshedTriangles = 0;
-	u32 decalStrips = 0;
 	u32 clusterCount = 0;
-	bool flat = false;			// all coplanar: left flat
-	float bulge = 0.f;			// largest distance of the curved surface from the flat triangles
-	float thickness = 0.f;		// smallest side of the bounding box
 	bool tooCurved = false;		// curves too much for its thickness: drawn as it is
 };
 
@@ -66,13 +61,15 @@ struct ModelSmoothDraw
 {
 	std::shared_ptr<const ModelSmoothCache> model;
 	float m[16];
-	u32 addr = 0;	// guest address of the model (debugging)
-	// The game's vertex lighting, intensity = min(1, ambient + max(0, n.light)): new vertices are
-	// lit with their curved normals. light: unit vector in model space.
-	bool lit = false;
-	float light[3] {};
-	float ambient = 1.f;
 };
+
+// colours and UVs of a point of triangle abc with barycentric weights wa + wb + wc = 1
+Vertex lerpVertex(const Vertex& a, const Vertex& b, const Vertex& c, float wa, float wb, float wc);
+
+// Index of point (row r, column c; r + c <= n) in the grid of a triangle split n times
+inline int gridIndex(int n, int r, int c) {
+	return r * (n + 1) - r * (r - 1) / 2 + c;
+}
 
 // Builds the cache of the NAOMI library model at guest address addr, nullptr if not a supported model.
 // previous: the cache built for the same address, updated if only vertices moved.

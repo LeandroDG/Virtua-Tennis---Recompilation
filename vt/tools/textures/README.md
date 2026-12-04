@@ -1,29 +1,39 @@
 # HD texture packs from the original ROMs
 
 Builds Flycast custom-texture packs for Virtua Tennis (`vtennis.zip`) and Virtua Tennis 2 (`vtenis2c.zip`)
-from the user's own ROM. Nothing is downloaded or shipped: the textures are decoded from the ROM, upscaled
+from the user's own ROM. No texture is downloaded or shipped: the textures are decoded from the ROM, upscaled
 locally, and named by the hash Flycast computes for them at runtime.
 
 ```
 pip install numpy pillow xxhash scipy opencv-python   # extraction, colour lock, install
-pip install torch spandrel spandrel_extra_arches       # upscaling (CUDA GPU recommended); extra_arches for CodeFormer
-python build_pack.py vtenis2c.zip --data <emulator data dir> --model 4x-UltraSharpV2.safetensors     --face-model codeformer.pth                     # optional: face model on the player faces only
+pip install torch spandrel spandrel_extra_arches       # upscaling (GPU recommended); extra_arches for CodeFormer
+python build_pack.py vtenis2c.zip --data <emulator data dir> --model 4x-UltraSharpV2.safetensors     --face-model codeformer.pth      # optional: face model on the player faces only
 ```
 
 Then turn on **Custom Textures** in Video settings (`rend.CustomTextures = yes`). Leave **Preload Custom
 Textures** off (the default): textures load on demand. Preloading the whole pack takes about 10 s and 3 GB
-of RAM for VT2 (1.3 GB for VT1). Without `--model` the
-original textures are installed 1:1, which is a quick way to check that every texture is replaced and the
-game still looks identical.
+of RAM for VT2 (1.3 GB for VT1). Without `--model` the original textures are installed 1:1, which is a quick
+way to check that every texture is replaced and the game still looks identical.
 
-**From the recompile builder.** The release package ships these scripts in `builder/textures`. When
-`builder/models/4x-UltraSharpV2.safetensors` is present (or, when it is not, the faster
-`4x-UltraSharpV2_Lite.safetensors`; and `codeformer.pth` for the faces) and a Python 3
-with torch and spandrel is found, `build_game.ps1` / `build_game.sh` run `build_pack.py` for each game at
-the end of the recompile, install into `data/textures` and, when at least one pack succeeds, set
-`rend.CustomTextures = yes` in `emu.cfg` (preload is left as it is). Otherwise the step is skipped with a hint; the
-game works the same. Measured on an RTX GPU: about 40 minutes for both games from scratch. The upscale is
-cached in `builder/textures_work/<game>` (`up_*`, `cells_*`), so a rebuild only redoes the quick steps.
+**From the recompile builder.** The release package ships these scripts in `builder/textures`, and
+`build_game.ps1` / `build_game.sh` build the packs at the end of the recompile with nothing to install by hand:
+
+- Python with torch: a Python that already has torch and can use the GPU is used (`VT_PYTHON` = its python
+  or folder; else the one on PATH, or any the Windows `py` launcher lists). When it lacks only the small
+  packages (spandrel, numpy, ...), those are added in `builder/tools/pyenv-extra` on top of it, without
+  touching it. When there is none, `hdprobe.py` and `uv` set up a private Python 3.12 in `builder/tools` with
+  the torch build for the graphics card: NVIDIA -> CUDA 12.8 (~3 GB), AMD RX 9000 / RX 7900 / Ryzen AI ->
+  ROCm (Windows: AMD's wheels, Windows 11 and Adrenalin 26.2.2+; Linux: RX 7000 / 9000), Intel Arc -> XPU,
+  anything else (Steam Deck included) -> CPU (~300 MB). The builder says what it downloads and how big it is.
+- Models, into `builder/models`: 4x-UltraSharpV2 on a GPU, 4x-UltraSharpV2_Lite on the CPU, CodeFormer for
+  the faces. Files already there are used as they are.
+- uv, torch, the Python packages and the models have fixed versions (single files also a SHA-256). Any failure skips the step and the
+  game works the same; run the builder again to retry. `VT_NO_HD=1` skips it.
+
+The packs go into `data/textures`, and when at least one succeeds `rend.CustomTextures = yes` is set in
+`emu.cfg` (preload is left as it is). Measured on an RTX GPU: about 40 minutes for both games from scratch.
+The upscale is cached in `builder/textures_work/<game>` (`up_*`, `cells_*`), so a rebuild only redoes the
+quick steps.
 
 ## How textures are found
 
@@ -108,3 +118,4 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells
 - `install.py`: copies one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above
+- `hdprobe.py`: whether a Python can build the packs (device torch would use, missing packages); for the builder

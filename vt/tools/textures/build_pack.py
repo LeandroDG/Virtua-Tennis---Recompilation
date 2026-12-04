@@ -11,7 +11,8 @@ Steps (all deterministic for a given ROM, model and GPU):
   4. alphaprep    re-threshold 1-bit alpha cut-outs
      colorlock    coarse colour from the original, detail from the upscale (no seams between textures)
   5. flags.py     national flags redrawn by code (public-domain designs) in the same cells
-     facefix.py   player faces only: face model blended over the upscale (with --face-model)
+     facefix.py   player faces: face model blended over the upscale (with --face-model)
+     pixelart.py  the few textures the model breaks (pixel_art.json): Scale4x instead
   6. install.py   <data>/textures/<game id>/<hash>.png (crowd "kyaku" sprites get their alpha edge eroded)
 Then enable Settings > Video > Custom Textures (rend.CustomTextures = yes).
 """
@@ -65,6 +66,7 @@ def main():
                 # optional step (needs spandrel_extra_arches): the pack is still installed without it
                 print('facefix failed: faces keep the plain upscale (pip install spandrel_extra_arches?)', flush=True)
         run(os.path.join(HERE, 'flags.py'), orig, final)
+        run(os.path.join(HERE, 'pixelart.py'), orig, final)   # pixel_art.json: Scale4x where the model breaks text
     # the crowd alpha erosion is sized for 4x output; the 1x check pack installs the originals untouched
     extra = ['--erode-alpha', 'kyaku'] if a.model else []
     run(os.path.join(HERE, 'install.py'), orig, images, a.data, *extra)

@@ -118,5 +118,6 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
 - `facefix.py`: face model on the player faces (head textures, menu photos, other characters); data in `faces.json`
 - `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells
+- `pixelart.py`: Scale4x + light blur for the textures listed in `pixel_art.json` (outlined VQ text the model breaks)
 - `install.py`: copies one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above

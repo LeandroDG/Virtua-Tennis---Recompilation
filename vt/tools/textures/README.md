@@ -20,8 +20,8 @@ way to check that every texture is replaced and the game still looks identical.
 
 - Python with torch: a Python that already has torch and can use the GPU is used (`VT_PYTHON` = its python
   or folder; else the one on PATH, or any the Windows `py` launcher lists). When it lacks only the small
-  packages (spandrel, numpy, ...), those are added in `builder/tools/pyenv-extra` on top of it, without
-  touching it. When there is none, `hdprobe.py` and `uv` set up a private Python 3.12 in `builder/tools` with
+  packages (spandrel, numpy, ...), only those are installed into `builder/tools/pyextra-<id>` and put on
+  `PYTHONPATH`; that Python is not touched. When there is none, `hdprobe.py` and `uv` set up a private Python 3.12 in `builder/tools` with
   the torch build for the graphics card: NVIDIA -> CUDA 12.8 (~3 GB), AMD RX 9000 / RX 7900 / Ryzen AI ->
   ROCm (Windows: AMD's wheels, Windows 11 and Adrenalin 26.2.2+; Linux: RX 7000 / 9000), Intel Arc -> XPU,
   anything else (Steam Deck included) -> CPU (~300 MB). The builder says what it downloads and how big it is.

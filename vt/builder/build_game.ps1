@@ -160,7 +160,7 @@ if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and -not $env:VT_NO_HD) {
 	if (Test-Path $envPy) { $cands += , @($envPy) }
 	if (Get-Command python -ErrorAction SilentlyContinue) { $cands += , @('python') }
 	if (Get-Command py -ErrorAction SilentlyContinue) {
-		foreach ($l in @(& py -0p 2>$null)) { if ($l -match '([A-Za-z]:\.*python\.exe)\s*$') { $cands += , @($Matches[1]) } }
+		foreach ($l in @(& py -0p 2>$null)) { if ($l -match '([A-Za-z]:\\.*python\.exe)\s*$') { $cands += , @($Matches[1]) } }
 	}
 	$found = $null
 	foreach ($c in $cands) {
@@ -169,7 +169,7 @@ if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and -not $env:VT_NO_HD) {
 		# a CPU torch is only worth it on a PC without a usable card, or when it is our own env (set up before for
 		# this card, and torch could not use it: no point in downloading it again)
 		$cpuOk = ($kind -eq 'cpu') -or ($c[0] -eq $envPy)
-		if ($r.device -eq 'cpu' -and -not $cpuOk) { continue }
+		if ($r.device -eq 'cpu' -and (-not $cpuOk -or $found)) { continue }   # one CPU fallback is enough
 		if ($r.missing.Count) {
 			# torch works but small packages are missing: they go to builder\tools\pyextra-<id>, one folder per
 			# Python, used through PYTHONPATH (that Python is left untouched; --no-deps never replaces its torch)

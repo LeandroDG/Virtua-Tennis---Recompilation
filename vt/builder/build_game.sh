@@ -175,6 +175,7 @@ if [ $COMPILE_ONLY = 0 ] && [ -f builder/textures/build_pack.py ] && [ -z "$VT_N
 		# a CPU torch is only worth it on a PC without a usable card, or when it is our own env (set up before for
 		# this card, and torch could not use it: no point in downloading it again)
 		[ "$p_dev" = cpu ] && [ $kind != cpu ] && [ "$c" != "$envpy" ] && continue
+		[ "$p_dev" = cpu ] && [ -n "$py" ] && continue	# one CPU fallback is enough
 		x=
 		if [ -n "$p_miss" ]; then
 			# torch works but small packages are missing: they go to builder/tools/pyextra-<id>, one folder per

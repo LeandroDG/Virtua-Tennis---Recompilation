@@ -275,18 +275,29 @@ OptionString AchievementsToken("Token", "", "achievements");
 OptionString AchievementsHostUrl("HostUrl", "", "achievements");
 
 #ifdef VNBA_PRODUCT
-// Aspect ratio of the game picture on screen. In-game the native 16:9 mode turns Widescreen off
-// and stretches the 4:3 frame instead (see aot_boot.cpp), so both cases are covered.
+// Aspect ratio of the game picture on screen, as getOutputFramebufferAspectRatio() computes it.
+// In-game the native 16:9 mode turns Widescreen off and stretches the 4:3 frame instead (see
+// aot_boot.cpp), so both cases are covered.
 float displayAspect()
 {
-	const float aspect = Widescreen ? 16.f / 9.f : 4.f / 3.f * ScreenStretching / 100.f;
+	float aspect = 4.f / 3.f;
+	if (Rotate90)
+		aspect = 3.f / 4.f;
+	else if (Widescreen && !EmulateFramebuffer)
+		aspect = SuperWidescreen && settings.display.height > 0 ? (float)settings.display.width / settings.display.height : 16.f / 9.f;
+	aspect *= ScreenStretching / 100.f;
 	// 4:3 stretched by 133% is meant as 16:9
 	return std::abs(aspect - 16.f / 9.f) < 0.01f ? 16.f / 9.f : aspect;
 }
 
-// Width of the rendered frame: with the native 16:9 mode the game renders an anamorphic 4:3 frame
-int internalWidth(int height) {
-	return (int)std::round(height * 4.f / 3.f / 2.f) * 2;	// same rounding as getScaledFramebufferSize()
+// Width of the rendered frame, as getScaledFramebufferSize() computes it: with the native 16:9 mode
+// the game renders an anamorphic 4:3 frame; the Flycast widescreen hack renders a wider one
+int internalWidth(int height)
+{
+	float w = height * 4.f / 3.f;
+	if (Widescreen && !Rotate90)
+		w *= SuperWidescreen && settings.display.height > 0 ? (float)settings.display.width / settings.display.height * 3.f / 4.f : 4.f / 3.f;
+	return Rotate90 ? (int)std::round(w) : (int)std::round(w / 2.f) * 2;
 }
 
 // Height of the game picture inside the window/screen
@@ -297,7 +308,7 @@ int windowPictureHeight()
 	if (w <= 0 || h <= 0)
 		return 0;
 	// pillar/letterbox: a window narrower than the picture shows it at a smaller height
-	return std::min(h, (int)(w / displayAspect()));
+	return std::min(h, (int)std::round(w / displayAspect()));
 }
 
 int outputPictureHeight() {
@@ -306,10 +317,12 @@ int outputPictureHeight() {
 
 int supersampledHeight(int outputHeight, int factor, bool *clamped)
 {
-	// Largest 2D texture guaranteed by D3D11 and in practice by GL/Vulkan desktop GPUs
+	// Largest 2D texture guaranteed by D3D11 and in practice by GL/Vulkan desktop GPUs; the frame
+	// width is the limit (at least 4:3, wider with the widescreen hack)
 	constexpr int MaxTextureSize = 16384;
-	const int maxHeight = MaxTextureSize * 3 / 4;
-	int h = (outputHeight * factor / 100 + 1) & ~1;
+	const int maxHeight = std::max(240, (int)(MaxTextureSize * (float)outputHeight / std::max(1, internalWidth(outputHeight))));
+	// (not rounded to even: at 1x the frame must match the picture height exactly)
+	int h = (int)std::lround(outputHeight * factor / 100.0);
 	if (clamped != nullptr)
 		*clamped = h > maxHeight;
 	return std::clamp(h, 240, maxHeight);
@@ -341,7 +354,9 @@ void applySupersampling()
 			Supersampling = 100;
 			return applySupersampling();
 		}
-		Supersampling = nearestFactor((float)RenderResolution / outHeight * 100.f);
+		// (capped at 2x: the old resolution was absolute, a factor follows the window, so 3x
+		// could become a much larger frame once the window grows or goes full screen)
+		Supersampling = std::min(200, nearestFactor((float)RenderResolution / outHeight * 100.f));
 	}
 	else if (std::find(std::begin(SupersamplingFactors), std::end(SupersamplingFactors), (int)Supersampling)
 			== std::end(SupersamplingFactors))

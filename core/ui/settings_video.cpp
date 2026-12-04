@@ -340,7 +340,7 @@ void gui_settings_video()
     	{
     		DisabledScope _(isVulkan(config::RendererType));
     		OptionCheckbox(T("Antialiasing (FXAA)"), config::Fxaa,
-    				T("Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nFor the best quality also use Supersampling."));
+    				T("Smooths jagged edges when the frame is drawn to the screen. Available with DirectX 11 and OpenGL.\nNot used with Supersampling above 1x: it already smooths the edges."));
     	}
 #endif
     }

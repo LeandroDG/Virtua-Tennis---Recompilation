@@ -97,4 +97,56 @@ try {
 New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
 Set-Content -Path (Join-Path $dataDir 'vt_games.txt') -Value $games -Encoding ascii
 Remove-Item -Recurse -Force $genDir, $objDir
+
+# 6. Optional: HD texture packs, built from your own ROMs (needs Python 3 with torch, spandrel, numpy, pillow,
+#    scipy, xxhash, opencv-python, and spandrel_extra_arches for the faces; model files in builder\models:
+#    4x-UltraSharpV2.safetensors, optionally codeformer.pth for the player faces). Uses the GPU (CUDA) when
+#    available, otherwise the CPU (much slower). Skipped when any of that is missing.
+$texTools = Join-Path $builder 'textures'
+$model = Join-Path $builder 'models\4x-UltraSharpV2.safetensors'
+$faceModel = Join-Path $builder 'models\codeformer.pth'
+# a Python that has torch + spandrel ('python' may be the Microsoft Store stub): python, then the py launcher
+$py = $null
+$ErrorActionPreference = 'Continue'   # Python writes warnings to stderr: not an error here
+foreach ($c in @(@('python'), @('py', '-3'))) {
+	if (-not (Get-Command $c[0] -ErrorAction SilentlyContinue)) { continue }
+	try { & $c[0] @($c | Select-Object -Skip 1) -c 'import torch, spandrel' 2>$null | Out-Null; if ($LASTEXITCODE -eq 0) { $py = $c; break } } catch {}
+}
+if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and (Test-Path $model) -and $py) {
+	$anyOk = $false
+	foreach ($id in $games) {
+		$romZip = if (Test-Path (Join-Path $root "roms\$id.zip")) { Join-Path $root "roms\$id.zip" } else { Join-Path $root "$id.zip" }
+		Say "Generando texturas HD de $id (GPU: ~20 min, CPU: varias horas)..." "Building HD textures for $id (GPU: ~20 min, CPU: several hours)..."
+		$pyArgs = @((Join-Path $texTools 'build_pack.py'), $romZip, '--data', $dataDir, '--model', $model, '--work', (Join-Path $builder "textures_work\$id"))
+		if (Test-Path $faceModel) { $pyArgs += @('--face-model', $faceModel) }
+		$ok = $false
+		try { & $py[0] @(@($py | Select-Object -Skip 1) + $pyArgs); $ok = ($LASTEXITCODE -eq 0) } catch { Write-Host "   $_" -ForegroundColor Yellow }
+		if ($ok) { $anyOk = $true }
+		if (-not $ok) { Write-Host "   Texturas HD de ${id}: fallaron, el juego funciona igual. / HD textures for ${id}: failed, the game works anyway." -ForegroundColor Yellow }
+	}
+	if ($anyOk) {
+		# turn on Custom Textures in emu.cfg (next to the exe; [config] section), preload stays as it is
+		$cfg = Join-Path $root 'emu.cfg'
+		$lines = if (Test-Path $cfg) { [IO.File]::ReadAllLines($cfg) } else { @() }
+		$out = New-Object System.Collections.Generic.List[string]
+		$sec = ''; $done = $false
+		foreach ($l in $lines) {
+			if ($l -match '^\[') {
+				if ($sec -eq 'config' -and -not $done) { $out.Add('rend.CustomTextures = yes'); $done = $true }
+				$sec = if ($l.Trim() -eq '[config]') { 'config' } else { '' }
+			} elseif ($sec -eq 'config' -and $l -match '^\s*rend\.CustomTextures\s*=') {
+				if (-not $done) { $out.Add('rend.CustomTextures = yes'); $done = $true }
+				continue
+			}
+			$out.Add($l)
+		}
+		if (-not $done) { if ($sec -ne 'config') { $out.Add('[config]') }; $out.Add('rend.CustomTextures = yes') }
+		[IO.File]::WriteAllLines($cfg, $out, (New-Object System.Text.UTF8Encoding $false))
+		Write-Host "   Texturas HD activadas (F10 las alterna). / HD textures turned on (F10 toggles them)." -ForegroundColor DarkCyan
+	}
+} elseif (Test-Path $texTools) {
+	Write-Host ""
+	Write-Host "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder\models y Python 3 con torch y spandrel (ver builder\textures\README.md)." -ForegroundColor DarkGray
+	Write-Host "   HD textures (optional): needs 4x-UltraSharpV2.safetensors in builder\models and Python 3 with torch and spandrel (see builder\textures\README.md)." -ForegroundColor DarkGray
+}
 Say "¡Listo! Ya puedes ejecutar VirtuaTennis-Recompiled.exe" "Done! You can now run VirtuaTennis-Recompiled.exe"

@@ -100,10 +100,12 @@ Remove-Item -Recurse -Force $genDir, $objDir
 
 # 6. Optional: HD texture packs, built from your own ROMs (needs Python 3 with torch, spandrel, numpy, pillow,
 #    scipy, xxhash, opencv-python, and spandrel_extra_arches for the faces; model files in builder\models:
-#    4x-UltraSharpV2.safetensors, optionally codeformer.pth for the player faces). Uses the GPU (CUDA) when
+#    4x-UltraSharpV2.safetensors, or the faster 4x-UltraSharpV2_Lite.safetensors when that one is missing;
+#    optionally codeformer.pth for the player faces). Uses the GPU (CUDA) when
 #    available, otherwise the CPU (much slower). Skipped when any of that is missing.
 $texTools = Join-Path $builder 'textures'
 $model = Join-Path $builder 'models\4x-UltraSharpV2.safetensors'
+if (-not (Test-Path $model)) { $model = Join-Path $builder 'models\4x-UltraSharpV2_Lite.safetensors' }   # faster, a little softer
 $faceModel = Join-Path $builder 'models\codeformer.pth'
 # a Python that has torch + spandrel ('python' may be the Microsoft Store stub): python, then the py launcher
 $py = $null
@@ -146,7 +148,7 @@ if ((Test-Path (Join-Path $texTools 'build_pack.py')) -and (Test-Path $model) -a
 	}
 } elseif (Test-Path $texTools) {
 	Write-Host ""
-	Write-Host "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors en builder\models y Python 3 con torch y spandrel (ver builder\textures\README.md)." -ForegroundColor DarkGray
-	Write-Host "   HD textures (optional): needs 4x-UltraSharpV2.safetensors in builder\models and Python 3 with torch and spandrel (see builder\textures\README.md)." -ForegroundColor DarkGray
+	Write-Host "   Texturas HD (opcional): hacen falta 4x-UltraSharpV2.safetensors (o 4x-UltraSharpV2_Lite, más rápido) en builder\models y Python 3 con torch y spandrel (ver builder\textures\README.md)." -ForegroundColor DarkGray
+	Write-Host "   HD textures (optional): needs 4x-UltraSharpV2.safetensors (or the faster 4x-UltraSharpV2_Lite) in builder\models and Python 3 with torch and spandrel (see builder\textures\README.md)." -ForegroundColor DarkGray
 }
 Say "¡Listo! Ya puedes ejecutar VirtuaTennis-Recompiled.exe" "Done! You can now run VirtuaTennis-Recompiled.exe"

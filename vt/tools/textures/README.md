@@ -17,7 +17,8 @@ original textures are installed 1:1, which is a quick way to check that every te
 game still looks identical.
 
 **From the recompile builder.** The release package ships these scripts in `builder/textures`. When
-`builder/models/4x-UltraSharpV2.safetensors` is present (and `codeformer.pth` for the faces) and a Python 3
+`builder/models/4x-UltraSharpV2.safetensors` is present (or, when it is not, the faster
+`4x-UltraSharpV2_Lite.safetensors`; and `codeformer.pth` for the faces) and a Python 3
 with torch and spandrel is found, `build_game.ps1` / `build_game.sh` run `build_pack.py` for each game at
 the end of the recompile, install into `data/textures` and, when at least one pack succeeds, set
 `rend.CustomTextures = yes` in `emu.cfg` (preload is left as it is). Otherwise the step is skipped with a hint; the
@@ -38,7 +39,10 @@ can be bound with or without the mipmap bit, so both hashes are installed. The h
 the top mip level (VQ: codebook + indices) XOR the TCW bits 26..31, the same as `TexCache.cpp`.
 
 Upscaler: 4x-UltraSharpV2 gave the cleanest faces, clothes and text of the models tried (Nomos2 ATD/OTF,
-RealWebPhoto v4, FSDedither). VT2's crowd cut-outs (`*kyaku*` sources) have a dark fringe just inside their alpha edge that the upscale
+RealWebPhoto v4, FSDedither). 4x-UltraSharpV2_Lite (RealPLKSR, same author) is the fast alternative: about
+6x faster on the upscale step (15 s instead of 90 s for 229 VT2 textures on an RTX GPU), a little softer,
+and the best of the fast models tried (Nomos2 ESRGAN came out noisy, RealESRGAN x4plus waxy). Each model
+keeps its own upscale cache (`up_<model>`, `cells_<model>`). VT2's crowd cut-outs (`*kyaku*` sources) have a dark fringe just inside their alpha edge that the upscale
 turns into a halo, so their upscaled alpha is shrunk by 2 output pixels (`install.py --erode-alpha kyaku`).
 
 ## Seams between textures

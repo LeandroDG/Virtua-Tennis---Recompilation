@@ -3030,3 +3030,15 @@ msgstr "Empieza cada juego con 40"
 
 msgid "First start of this game: the NAOMI BIOS (naomi.zip) is missing.\nIt is only needed once. Copy it to:\n%s"
 msgstr "Primer arranque de este juego: falta la BIOS de NAOMI (naomi.zip).\nSolo hace falta una vez. Cópiala en:\n%s"
+
+msgid "Cycle Smoothing (Ball / Characters)"
+msgstr "Alternar suavizado (pelota / personajes)"
+
+msgid "Smoothing: off"
+msgstr "Suavizado: apagado"
+
+msgid "Smoothing: Round Ball"
+msgstr "Suavizado: pelota redonda"
+
+msgid "Smoothing: Round Ball + Smooth Characters"
+msgstr "Suavizado: pelota redonda + personajes suaves"

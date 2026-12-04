@@ -309,7 +309,7 @@ BaseTextureCacheData *DX11Renderer::GetTexture(TSP tsp, TCW tcw, int area)
 	if (!hiresRtts.empty())
 	{
 		// Without the VRAM copy (option turned off), passes no longer replace or invalidate the entries
-		if (!config::RenderToTextureBuffer || !config::RttHiRes)
+		if (!config::RenderToTextureBuffer)
 		{
 			hiresRtts.clear();
 		}

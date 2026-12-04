@@ -316,7 +316,7 @@ void getScaledFramebufferSize(const rend_context& rendCtx, int& width, int& heig
 
 int getRttUpscale(int width, int height)
 {
-	if (!config::RenderToTextureBuffer || !config::RttHiRes || config::EmulateFramebuffer)
+	if (!config::RenderToTextureBuffer || config::EmulateFramebuffer)
 		return 1;
 	switch (config::RendererType)
 	{

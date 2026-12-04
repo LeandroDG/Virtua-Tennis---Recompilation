@@ -63,7 +63,7 @@ BaseTextureCacheData *BaseVulkanRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 	if (!hiresRttCache.empty())
 	{
 		// Without the VRAM copy (option turned off), passes no longer replace or invalidate the entries
-		if (!config::RenderToTextureBuffer || !config::RttHiRes)
+		if (!config::RenderToTextureBuffer)
 		{
 			hiresRttCache.clear();
 		}

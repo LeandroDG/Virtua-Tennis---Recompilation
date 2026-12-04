@@ -21,7 +21,8 @@ import torch
 from PIL import Image
 from spandrel import ModelLoader
 
-DEV = 'cuda' if torch.cuda.is_available() else 'cpu'   # CPU works, much slower
+# NVIDIA (CUDA) and AMD (ROCm builds also answer to 'cuda'), Intel Arc ('xpu'); CPU works, much slower
+DEV = 'cuda' if torch.cuda.is_available() else 'xpu' if hasattr(torch, 'xpu') and torch.xpu.is_available() else 'cpu'
 
 
 def load(path, fp16):
@@ -115,10 +116,14 @@ def main():
     print(f"{os.path.basename(a.model)}: {desc.architecture.name}, x{desc.scale}, {'fp16' if half else 'fp32'}", flush=True)
     t0 = time.time()
     n = 0
-    for src, rel in collect(a.inputs):
+    todo = [(src, rel) for src, rel in collect(a.inputs)
+            if not (a.skip_existing and os.path.exists(os.path.join(a.out, rel)))]
+    shown = t0
+    for src, rel in todo:
+        if time.time() - shown >= 5:   # progress line every few seconds: the upscale is the long step
+            shown = time.time()
+            print(f"  {n}/{len(todo)} images, {shown - t0:.0f} s", flush=True)
         dst = os.path.join(a.out, rel)
-        if a.skip_existing and os.path.exists(dst):
-            continue
         os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
         tmp = dst + '.tmp.png'   # write then rename: an interrupted run leaves no truncated PNG behind
         upscale_image(model, desc.scale, Image.open(src), a.tile, a.overlap, half).save(tmp)

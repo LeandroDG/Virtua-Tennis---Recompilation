@@ -84,6 +84,37 @@ void main()
 }
 )";
 
+// Supersampling: averages the whole area of the frame each screen pixel covers (box filter).
+// tint.xy = 1 / texture size, tint.zw = source texels per screen pixel
+static const char* DownsampleFragmentShader = R"(
+in mediump vec2 vtx_uv;
+
+uniform sampler2D tex;
+uniform highp vec4 tint;
+
+void main()
+{
+	highp vec2 px = tint.xy;
+	highp vec2 ratio = tint.zw;
+	// one tap per source texel along each axis: with integer ratios every tap lands on a texel centre
+	highp vec2 taps = clamp(ceil(ratio - 0.01), 1.0, 8.0);
+	mediump vec3 sum = vec3(0.0);
+	for (int y = 0; y < 8; y++)
+	{
+		if (float(y) >= taps.y)
+			break;
+		for (int x = 0; x < 8; x++)
+		{
+			if (float(x) >= taps.x)
+				break;
+			highp vec2 offset = ((vec2(float(x), float(y)) + 0.5) / taps - 0.5) * ratio;
+			sum += texture(tex, vtx_uv + offset * px).rgb;
+		}
+	}
+	gl_FragColor = vec4(sum / (taps.x * taps.y), 1.0);
+}
+)";
+
 GlQuadDrawer::GlQuadDrawer()
 {
 	OpenGlSource fragmentShader;
@@ -120,6 +151,19 @@ GlQuadDrawer::GlQuadDrawer()
 			fxaaTintUniform[rot] = glGetUniformLocation(fxaaShader[rot], "tint");
 		}
 	}
+
+#ifdef VNBA_PRODUCT
+	{
+		OpenGlSource downsampleSource;
+		downsampleSource.addSource(PixelCompatShader)
+				.addSource(DownsampleFragmentShader);
+		vertexShader.setConstant("ROTATE", 0);
+		downsampleShader = gl_CompileAndLink(vertexShader.generate().c_str(), downsampleSource.generate().c_str());
+		tex = glGetUniformLocation(downsampleShader, "tex");
+		glUniform1i(tex, 0);	// texture 0
+		downsampleTintUniform = glGetUniformLocation(downsampleShader, "tint");
+	}
+#endif
 
 	quadIndexBuffer = std::make_unique<GlBuffer>(GL_ELEMENT_ARRAY_BUFFER, GL_STATIC_DRAW);
 	static const GLushort indices[] = { 0, 1, 2, 1, 3 };
@@ -169,16 +213,22 @@ GlQuadDrawer::~GlQuadDrawer()
 		glcache.DeleteProgram(p);
 		p = 0;
 	}
+	if (downsampleShader != 0)
+		glcache.DeleteProgram(downsampleShader);
+	downsampleShader = 0;
 }
 
-void GlQuadDrawer::draw(GLuint texId, bool rotate, bool swapY, const float *coords, const float *color, bool fxaa)
+void GlQuadDrawer::draw(GLuint texId, bool rotate, bool swapY, const float *coords, const float *color, bool fxaa,
+		bool downsample)
 {
 	glcache.Disable(GL_SCISSOR_TEST);
 	glcache.Disable(GL_DEPTH_TEST);
 	glcache.Disable(GL_STENCIL_TEST);
 	glcache.Disable(GL_CULL_FACE);
 
-	if (fxaa)
+	if (downsample && downsampleShader != 0)
+		glcache.UseProgram(downsampleShader);
+	else if (fxaa)
 		glcache.UseProgram(fxaaShader[rotate ? 1 : 0]);
 	else
 		glcache.UseProgram(rotate ? rot90shader : shader);
@@ -190,7 +240,9 @@ void GlQuadDrawer::draw(GLuint texId, bool rotate, bool swapY, const float *coor
 		static constexpr float white[4] { 1.f, 1.f, 1.f, 1.f };
 		color = white;
 	}
-	if (fxaa)
+	if (downsample && downsampleShader != 0)
+		glUniform4fv(downsampleTintUniform, 1, color);
+	else if (fxaa)
 		glUniform4fv(fxaaTintUniform[rotate ? 1 : 0], 1, color);
 	else
 		glUniform4fv(rotate ? rot90TintUniform : tintUniform, 1, color);

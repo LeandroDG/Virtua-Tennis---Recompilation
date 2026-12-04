@@ -511,6 +511,9 @@ void rend_reset()
 
 void rend_start_render()
 {
+#ifdef VNBA_PRODUCT
+	config::applySupersampling();	// follow window resizes
+#endif
 	render_called = true;
 	pend_rend = false;
 

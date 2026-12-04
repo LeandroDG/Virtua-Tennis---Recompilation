@@ -85,7 +85,8 @@ public:
 	}
 
 	void draw(ComPtr<ID3D11ShaderResourceView>& texView, ComPtr<ID3D11SamplerState> sampler, const float *color = nullptr,
-			float x = -1.f, float y = -1.f, float w = 2.f, float h = 2.f, bool rotate = false, bool fxaa = false)
+			float x = -1.f, float y = -1.f, float w = 2.f, float h = 2.f, bool rotate = false, bool fxaa = false,
+			ID3D11PixelShader *customShader = nullptr)
 	{
 		// Vertex buffer
 		Vertex vertices[4] {
@@ -108,7 +109,10 @@ public:
 		deviceContext->RSSetState(rasterizerState);
 		deviceContext->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
 		deviceContext->VSSetShader(rotate ? rotateVertexShader : vertexShader, nullptr, 0);
-		deviceContext->PSSetShader(fxaa ? (ID3D11PixelShader *)shaders->getQuadFxaaPixelShader() : (ID3D11PixelShader *)pixelShader, nullptr, 0);
+		if (customShader != nullptr)
+			deviceContext->PSSetShader(customShader, nullptr, 0);
+		else
+			deviceContext->PSSetShader(fxaa ? (ID3D11PixelShader *)shaders->getQuadFxaaPixelShader() : (ID3D11PixelShader *)pixelShader, nullptr, 0);
 		deviceContext->GSSetShader(nullptr, nullptr, 0);
 		deviceContext->HSSetShader(nullptr, nullptr, 0);
 		deviceContext->DSSetShader(nullptr, nullptr, 0);

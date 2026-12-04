@@ -475,6 +475,20 @@ extern Option<int> SkipFrame;
 extern Option<int> MaxThreads;
 extern Option<int> AutoSkipFrame;		// 0: none, 1: some, 2: more
 extern Option<int> RenderResolution;
+#ifdef VNBA_PRODUCT
+// Resolution picked as "output resolution x supersampling factor" instead of a fixed size.
+// RenderResolution is still what the renderers use; applySupersampling() keeps it in sync.
+extern Option<int> OutputHeight;		// 0: window/screen size
+extern Option<int> Supersampling;		// percent (100, 150, 200, 300). 0: not set yet (migrate RenderResolution)
+constexpr int SupersamplingFactors[] { 100, 150, 200, 300 };
+constexpr int DefaultRenderResolution = 960;
+float displayAspect();
+int internalWidth(int height);
+int windowPictureHeight();
+int outputPictureHeight();
+int supersampledHeight(int outputHeight, int factor, bool *clamped = nullptr);
+void applySupersampling();
+#endif
 extern Option<bool> IntegerScale;
 extern Option<bool> LinearInterpolation;
 extern Option<bool> VSync;

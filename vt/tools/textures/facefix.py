@@ -123,7 +123,7 @@ def main():
     except ImportError:
         pass
     torch.use_deterministic_algorithms(True, warn_only=True)
-    dev = 'cuda' if torch.cuda.is_available() else 'cpu'
+    dev = 'cuda' if torch.cuda.is_available() else 'xpu' if hasattr(torch, 'xpu') and torch.xpu.is_available() else 'cpu'
     model = spandrel.ModelLoader().load_from_file(a.model).to(dev).eval()
     is_cf = 'CodeFormer' in type(model.model).__name__
 

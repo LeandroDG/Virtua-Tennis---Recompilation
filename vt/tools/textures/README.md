@@ -65,14 +65,30 @@ come from logged UVs in `atlas_cells.json`; both lists are merged.
 With `--face-model`, `facefix.py` runs a face restoration model (CodeFormer, or GFPGAN) on the player face
 textures only; hands, bodies and everything else keep the general upscale. The faces are front-facing
 photos stretched to the head mesh UVs, so each one is mapped onto the model's 512x512 face layout with an
-affine transform from three points (eyes and mouth centre, listed per face in `FACES`, measured on the
-original 256x256 texture), restored, and mapped back. Colour variants and copies of a listed face are found
-by image similarity and reuse its points (VT2: 18 faces -> 40 textures; VT1: 8).
+affine transform from three points (eyes and mouth centre, measured on the original 256x256 texture),
+restored, and mapped back. Colour variants and copies of a listed face are found by image similarity and
+reuse its points (VT2: 18 faces -> 40 textures; VT1: 8).
 
-Defaults: CodeFormer fidelity 1.0, blended at 50% inside an oval mask (80% on VT1's 64x64 faces, where the
-plain upscale has only smudges for eyes; `KEEP_HALF` lists the two that stay at 50%), and only the detail is taken from
-the model: colours below 2 original texels come from the upscale, so skin tone and eye colour do not
-change. At full strength the models make the faces generic (green eyes turn blue, faces get airbrushed).
+The same step also runs on faces outside the head textures:
+- the player photos in the menus and player select (VT2: 82 textures, VT1: 10);
+- the 64x64 heads of the other characters (25).
+
+Their eyes and mouth were found with OpenCV's YuNet face detector. The eye centres were corrected by hand
+where the detector was off, and every face was checked one by one. Left out: ears, the tinted title
+illustrations, faces cut by an atlas edge, the crowd and camera crew (at 12-17 px the model invents odd
+faces), and `7b71c170` (the model paints glasses on it, whatever the points). Many photos are VQ-compressed,
+so the model sees a lightly blurred copy (0.7 texel), which gives cleaner eyes.
+
+All the per-texture data lives in `faces.json`: head points, the 50% exceptions, photo faces and extra heads.
+
+Defaults:
+- CodeFormer fidelity 1.0.
+- Blended at 50% inside an oval mask. VT1's 64x64 faces, the photos and the extra heads use 80%, because
+  the plain upscale has only smudges for eyes there; `keep_half` lists the two that stay at 50%.
+- Only the detail is taken from the model: colours below 2 original texels come from the upscale (1 texel
+  for photos), so skin tone and eye colour do not change. At full strength the models make the faces generic
+  (green eyes turn blue, faces get airbrushed).
+
 One VT1 face (`71ab7f7becf8a55e`) is left out: the model painted glasses on it.
 
 ## Flags
@@ -100,7 +116,7 @@ is artwork, not geometry: it is taken from the upscale and recoloured to the red
 - `atlascells.py`: sprite/font atlases upscaled cell by cell
 - `sprite_tables.py`: VT2 sprite rectangles read from the program ROM
 - `colorlock.py`: coarse colour from the original texture, fine detail from the upscale
-- `facefix.py`: face model on the player face textures
+- `facefix.py`: face model on the player faces (head textures, menu photos, other characters); data in `faces.json`
 - `flags.py`: national flags redrawn by code (public-domain designs) inside the same texture cells
 - `install.py`: copies one `<hash>.png` per hash into `textures/<game id>/`
 - `build_pack.py`: all of the above

@@ -1,12 +1,13 @@
 """Restore the player face textures with a face model (CodeFormer / GFPGAN) on top of the 4x upscale.
 
-  python facefix.py <orig dir> <upscaled dir> <out dir> --model codeformer.pth [--fidelity 1.0] [--strength 0.5]
+  python facefix.py <orig dir> <upscaled dir> <out dir> --model codeformer.pth [--fidelity 1.0] [--strength 0.5] [--small-strength 0.8]
 
 Only the textures listed in FACES are touched; everything else (hands, bodies, clothes) keeps the general
 upscale. Each face is mapped onto the FFHQ 512x512 layout with an affine transform from three points (eyes
 and mouth centre, measured on the 256x256 original), restored, warped back onto the upscaled texture and
-blended in with a feathered oval mask. The face textures are front-facing photos stretched to fit the head
-mesh UVs; the affine transform undoes that stretch for the model and puts it back afterwards.
+blended in with a feathered oval mask (stronger on the 64x64 faces: there the plain upscale has only smudges
+for eyes, and an even mix shows a sharp eye over a blurred one). The face textures are front-facing photos
+stretched to fit the head mesh UVs; the affine transform undoes that stretch for the model and puts it back afterwards.
 
 FACES is keyed by the decoded image name extract.py writes (xxh64 of the original texture), so it depends
 only on the ROM. Colour variants of the same face (texture_player_c_*, copies in stage files) are found by
@@ -53,7 +54,7 @@ FACES = {
     'c3cb95a273e922f0': (75, 84, 180, 84, 128, 190),
     'c073c692db0962b9': (94, 100, 180, 100, 137, 193),
     '739443cb7eb7aa28': (85, 121, 161, 121, 125, 190),
-    '6a9a3a6a64031ae3': (92, 104, 179, 104, 136, 193),
+    '6a9a3a6a64031ae3': (92, 114, 179, 114, 136, 198),
     '2f05726eea596d1d': (87, 129, 170, 129, 128, 202),
     '861953d497920e00': (87, 111, 184, 111, 134, 203),
     'a6bc7fd14621f53a': (78, 91, 178, 91, 128, 187),
@@ -107,6 +108,7 @@ def main():
     ap.add_argument('--model', required=True, help='CodeFormer or GFPGAN weights (spandrel)')
     ap.add_argument('--fidelity', type=float, default=1.0, help='CodeFormer weight: 1 keeps the input face, 0 = most restored')
     ap.add_argument('--strength', type=float, default=0.5, help='blend of the restored face over the upscale (0..1)')
+    ap.add_argument('--small-strength', type=float, default=0.8, help='same, for the 64x64 faces')
     ap.add_argument('--keep-colour', type=float, default=2.0,
                     help='keep colours below this scale (original texels) from the upscale; 0 = model colours')
     a = ap.parse_args()
@@ -125,7 +127,7 @@ def main():
 
     mask = np.zeros((512, 512), np.float32)
     cv2.ellipse(mask, (256, 290), (175, 225), 0, 0, 360, 1, -1)
-    mask = cv2.GaussianBlur(mask, (0, 0), 25) * a.strength
+    mask = cv2.GaussianBlur(mask, (0, 0), 25)
 
     os.makedirs(a.out, exist_ok=True)
     faces = find_faces(a.orig)
@@ -152,7 +154,7 @@ def main():
             # take only the detail from the face model, keep the upscale's colours (skin tone, eye colour)
             s = a.keep_colour * S
             back = back - cv2.GaussianBlur(back, (0, 0), s) + cv2.GaussianBlur(upi[..., :3], (0, 0), s)
-        m = cv2.warpAffine(mask, inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
+        m = cv2.warpAffine(mask * (a.small_strength if src.shape[0] <= 64 else a.strength), inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
         upi[..., :3] = upi[..., :3] * (1 - m) + back * m
         Image.fromarray(upi.clip(0, 255).round().astype(np.uint8), 'RGBA').save(os.path.join(a.out, f))
     print(len(faces), 'face textures restored into', a.out)

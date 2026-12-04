@@ -37,7 +37,7 @@ while read -r f; do
 	cp "$ROOT/$f" "$PKG/builder/sdk/$f"
 done < "$ROOT/vt/builder/sdk_files.txt"
 mkdir -p "$PKG/builder/textures" "$PKG/builder/models"
-cp "$ROOT"/vt/tools/textures/*.py "$ROOT/vt/tools/textures/atlas_cells.json" "$ROOT/vt/tools/textures/README.md" "$PKG/builder/textures/"
+cp "$ROOT"/vt/tools/textures/*.py "$ROOT"/vt/tools/textures/*.json "$ROOT/vt/tools/textures/README.md" "$PKG/builder/textures/"
 echo "Optional HD textures: put 4x-UltraSharpV2.safetensors (and codeformer.pth) here / Texturas HD opcionales: pon aqui 4x-UltraSharpV2.safetensors (y codeformer.pth)" > "$PKG/builder/models/PUT_MODELS_HERE.txt"
 cp "$ROOT/vt/docs/LEEME-linux.txt" "$ROOT/vt/docs/README-linux.txt" "$PKG/"
 cp "$ROOT/LICENSE" "$PKG/LICENSE.txt"

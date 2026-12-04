@@ -2,74 +2,34 @@
 
   python facefix.py <orig dir> <upscaled dir> <out dir> --model codeformer.pth [--fidelity 1.0] [--strength 0.5] [--small-strength 0.8]
 
-Only the textures listed in FACES are touched; everything else (hands, bodies, clothes) keeps the general
+Only the textures listed in FACES, PHOTO_FACES and EXTRA_HEADS are touched; everything else (hands, bodies, clothes) keeps the general
 upscale. Each face is mapped onto the FFHQ 512x512 layout with an affine transform from three points (eyes
 and mouth centre, measured on the 256x256 original), restored, warped back onto the upscaled texture and
 blended in with a feathered oval mask (stronger on the 64x64 faces: there the plain upscale has only smudges
 for eyes, and an even mix shows a sharp eye over a blurred one; KEEP_HALF lists the exceptions). The face textures are front-facing photos
 stretched to fit the head mesh UVs; the affine transform undoes that stretch for the model and puts it back afterwards.
 
-FACES is keyed by the decoded image name extract.py writes (xxh64 of the original texture), so it depends
-only on the ROM. Colour variants of the same face (texture_player_c_*, copies in stage files) are found by
+The tables live in faces.json (head_faces = FACES, keep_half, photo_faces, extra_heads), keyed by the
+decoded image name extract.py writes (xxh64 of the original texture), so they depend only on the ROM. Colour variants of the same face (texture_player_c_*, copies in stage files) are found by
 image similarity and reuse the same points.
+
+PHOTO_FACES and EXTRA_HEADS add faces that are not player head textures: the player photos in the menus and
+the 64x64 heads of the other characters (several faces per texture, points in original pixels).
 """
 import argparse
+import json
 import os
 
 import cv2
 import numpy as np
 from PIL import Image
 
-# image -> (left eye, right eye, mouth centre) in pixels of the upright 256x256 original
-FACES = {
-    # Virtua Tennis 2 (comments: the cart file holding the face; file names don't always match the player)
-    'c3c370b82b245d58': (97, 51, 159, 51, 128, 131),  # texture_player_DAVENPO.bin
-    'f62bde0120d272d6': (96, 106, 160, 106, 128, 162),  # texture_player_DOKIC.bin
-    'adaf5812925bbd95': (95, 102, 161, 102, 128, 154),  # texture_player_ENQ.bin
-    'aec848537e03f3bd': (88, 57, 168, 57, 128, 134),  # texture_player_HAAS.bin
-    'ed68b23f03184698': (96, 58, 160, 58, 128, 144),  # texture_player_HENMAN.bin
-    '42d1bdf1abc49490': (101, 100, 156, 100, 128, 167),  # texture_player_KAFI.bin
-    'c5f1018abe5e443e': (103, 99, 155, 99, 128, 166),  # texture_player_MBOSS.bin
-    'e6816edbd79bab74': (88, 48, 168, 48, 128, 134),  # texture_player_MOYA.bin
-    '6abbcbf985ad9a8f': (100, 99, 156, 99, 128, 172),  # texture_player_NORMAN.bin
-    'e7897adabe1691f0': (92, 104, 158, 104, 128, 169),  # texture_player_PIERCE.bin
-    'f02aac4d6ccdf5dc': (100, 94, 156, 94, 128, 153),  # texture_player_PIO.bin
-    'f8b13ed95b0fd63a': (101, 94, 157, 94, 128, 152),  # texture_player_RAFTER.bin
-    '61cdf4718ae80865': (102, 101, 157, 101, 128, 165),  # texture_player_SANCHEZ.bin
-    '42bb839325eb4d9e': (98, 104, 158, 104, 128, 171),  # texture_player_SELES.bin
-    'bf691852e2d6867f': (99, 56, 156, 56, 128, 140),  # texture_player_SERENA.bin
-    '58b373c4c656b567': (94, 95, 162, 95, 128, 153),  # texture_player_STE.bin
-    '817dcdcf485f2f74': (98, 48, 158, 48, 128, 127),  # texture_player_VENUS.bin
-    'c593bab11ec35e7f': (99, 94, 157, 94, 128, 160),  # texture_player_WBOSS.bin
-    # Virtua Tennis
-    'e1119f5af5dd7213': (95, 69, 161, 69, 128, 147),
-    '6e56b541b6832bef': (97, 104, 160, 104, 128, 165),
-    'd4b37a7731a46031': (98, 111, 160, 111, 128, 169),
-    'c62276f9c12e9623': (84, 59, 172, 59, 128, 121),
-    '427adb162c23d1ba': (100, 109, 156, 109, 128, 169),
-    'a60b7b640fed1a0c': (97, 95, 160, 95, 128, 165),
-    '3958c584bb041534': (96, 119, 160, 119, 128, 177),
-    '692144a4e842a46f': (92, 52, 164, 52, 128, 129),
-    # Virtua Tennis, 64x64 faces (the ones the attract close-ups use)
-    'c3cb95a273e922f0': (91, 108, 163, 109, 128, 190),
-    'c073c692db0962b9': (99, 122, 171, 119, 137, 193),
-    '739443cb7eb7aa28': (94, 126, 160, 127, 125, 190),
-    '6a9a3a6a64031ae3': (100, 119, 174, 119, 136, 198),
-    '2f05726eea596d1d': (87, 129, 170, 129, 128, 202),
-    '861953d497920e00': (89, 119, 172, 116, 134, 203),
-    'a6bc7fd14621f53a': (78, 91, 178, 91, 128, 187),
-    'bc55ebde1c7ec0af': (85, 113, 170, 113, 129, 203),
-    '6e0f73ea1a311750': (80, 91, 173, 91, 128, 179),
-    # Virtua Tennis, 64x64 player faces in the stage files (the attract close-ups bind these)
-    '0c82066e34fdec4b': (92, 127, 162, 130, 127, 203),
-    '25c94039f8b6749c': (84, 117, 171, 117, 127, 197),
-    'e79d407e4178632e': (84, 117, 171, 117, 127, 197),
-    '333812763ce2deec': (102, 124, 172, 123, 133, 191),
-    'e05fb303016954f7': (102, 123, 170, 122, 133, 189),
-    'fb46b28ff39d2159': (93, 128, 163, 131, 128, 203),
-}
-# 64x64 faces that keep the 50% mix: at 80% the model turns the pale noise on the cheeks into white stubble
-KEEP_HALF = {'25c94039f8b6749c', 'e79d407e4178632e'}
+# per-texture data (points measured on the originals, exceptions): faces.json next to this script
+DATA = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'faces.json'), encoding='utf-8'))
+FACES = {k: tuple(v) for k, v in DATA['head_faces'].items()}   # image -> points on the 256x256 original
+KEEP_HALF = set(DATA['keep_half'])
+PHOTO_FACES, EXTRA_HEADS = DATA['photo_faces'], DATA['extra_heads']   # image -> [points in original pixels]
+PHOTO_DEDITHER, PHOTO_KEEP_COLOUR = DATA['photo_dedither'], DATA['photo_keep_colour']
 FFHQ = np.float32([[192.98, 239.95], [318.90, 240.19], [257.2, 371.3]])
 SIMILAR = 0.95
 
@@ -132,16 +92,12 @@ def main():
     mask = cv2.GaussianBlur(mask, (0, 0), 25)
 
     os.makedirs(a.out, exist_ok=True)
-    faces = find_faces(a.orig)
-    for f, p in sorted(faces.items()):
-        up = os.path.join(a.up, f)
-        if not os.path.exists(up):
-            continue
-        # the PNGs are stored upright (extract.py flips PVR row order, Flycast flips back on load)
-        src = np.asarray(Image.open(os.path.join(a.orig, f)).convert('RGBA'))
-        upi = np.asarray(Image.open(up).convert('RGBA')).astype(np.float32)
-        pts = np.float32(p).reshape(3, 2) * (src.shape[0] / 256)
-        al = cv2.warpAffine(src[..., :3].astype(np.float32), cv2.getAffineTransform(pts, FFHQ), (512, 512),
+    def restore(src, upi, pts, strength, keep, dedither=0):
+        """one face: pts = left eye, right eye, mouth centre in original texels (3x2); upi is changed in place"""
+        s3 = src[..., :3].astype(np.float32)
+        if dedither:
+            s3 = cv2.GaussianBlur(s3, (0, 0), dedither)
+        al = cv2.warpAffine(s3, cv2.getAffineTransform(pts, FFHQ), (512, 512),
                             flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
         x = torch.from_numpy(al / 255).permute(2, 0, 1)[None].float().to(dev)
         with torch.no_grad():
@@ -152,15 +108,37 @@ def main():
         inv = cv2.invertAffineTransform(cv2.getAffineTransform(pts * S, FFHQ))
         H, W = upi.shape[:2]
         back = cv2.warpAffine(r, inv, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT)
-        if a.keep_colour:
+        if keep:
             # take only the detail from the face model, keep the upscale's colours (skin tone, eye colour)
-            s = a.keep_colour * S
+            s = keep * S
             back = back - cv2.GaussianBlur(back, (0, 0), s) + cv2.GaussianBlur(upi[..., :3], (0, 0), s)
-        small = src.shape[0] <= 64 and f[:-4] not in KEEP_HALF
-        m = cv2.warpAffine(mask * (a.small_strength if small else a.strength), inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
+        m = cv2.warpAffine(mask * strength, inv, (W, H), flags=cv2.INTER_LINEAR)[..., None]
         upi[..., :3] = upi[..., :3] * (1 - m) + back * m
+
+    # the PNGs are stored upright (extract.py flips PVR row order, Flycast flips back on load)
+    load = lambda d, f: np.asarray(Image.open(os.path.join(d, f)).convert('RGBA'))
+    faces = find_faces(a.orig)
+    for f, p in sorted(faces.items()):
+        if not os.path.exists(os.path.join(a.up, f)):
+            continue
+        src, upi = load(a.orig, f), load(a.up, f).astype(np.float32)
+        small = src.shape[0] <= 64 and f[:-4] not in KEEP_HALF
+        restore(src, upi, np.float32(p).reshape(3, 2) * (src.shape[0] / 256), a.small_strength if small else a.strength,
+                a.keep_colour)
         Image.fromarray(upi.clip(0, 255).round().astype(np.uint8), 'RGBA').save(os.path.join(a.out, f))
-    print(len(faces), 'face textures restored into', a.out)
+    photos = 0
+    for table, keep, dedither in ((PHOTO_FACES, a.keep_colour and PHOTO_KEEP_COLOUR, PHOTO_DEDITHER),
+                                  (EXTRA_HEADS, a.keep_colour, 0)):
+        for k, pl in sorted(table.items()):
+            f = k + '.png'
+            if f in faces or not os.path.exists(os.path.join(a.up, f)) or not os.path.exists(os.path.join(a.orig, f)):
+                continue
+            src, upi = load(a.orig, f), load(a.up, f).astype(np.float32)
+            for p in pl:
+                restore(src, upi, np.float32(p).reshape(3, 2), a.small_strength, keep, dedither)
+            Image.fromarray(upi.clip(0, 255).round().astype(np.uint8), 'RGBA').save(os.path.join(a.out, f))
+            photos += 1
+    print(len(faces), 'face textures and', photos, 'photo / extra head textures restored into', a.out)
 
 
 if __name__ == '__main__':

@@ -1,21 +1,7 @@
-/*
-	This file is part of Flycast.
-
-    Flycast is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 2 of the License, or
-    (at your option) any later version.
-
-    Flycast is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
-*/
-//
-// Smooth Characters: 3D models tessellated once per model with the model's own normals.
+// Smooth Characters (rend.SmoothCharacters), render side: 3D models tessellated once per model with
+// the model's own normals. A pass over Flycast's TA display lists, called from ta_vtx.cpp when a
+// list is parsed, before any renderer sees it; the draw calls it needs are recorded by the AOT
+// executor hook in hw/sh4/aot/aot_model_smooth.cpp.
 //
 // Virtua Tennis 1 and 2 draw their models with the Sega NAOMI 3D library: a 24-byte header, then
 // meshes (TA parameters, byte size at +0x4C) whose triangle strips or lists hold 32-byte vertices

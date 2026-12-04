@@ -1,22 +1,7 @@
-/*
-	This file is part of Flycast.
-
-    Flycast is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 2 of the License, or
-    (at your option) any later version.
-
-    Flycast is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
-*/
-// Smooth Characters (rend.SmoothCharacters): follows the NAOMI library's draw-model calls (AOT
-// executor only) and hands each call's model, tessellated once (hw/pvr/ta_model_smooth.cpp), and
-// matrix to the TA list being built. Nothing in the game's code or memory is changed.
+// Smooth Characters (rend.SmoothCharacters), game side: a pre-block hook in the AOT executor
+// (aot_hook_pc / aot_hook_pc2 in aot_executor.cpp) on the NAOMI library's two draw-model wrappers.
+// It hands each call's model, tessellated once (hw/pvr/ta_model_smooth.cpp), and matrix to the TA
+// list being built. It only reads the game's registers and memory: nothing is changed.
 #include "aot_game.h"
 #include "cfg/option.h"
 #include "hw/sh4/sh4_if.h"

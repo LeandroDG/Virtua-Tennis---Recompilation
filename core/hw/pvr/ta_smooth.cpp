@@ -1,21 +1,6 @@
-/*
-	This file is part of Flycast.
-
-    Flycast is free software: you can redistribute it and/or modify
-    it under the terms of the GNU General Public License as published by
-    the Free Software Foundation, either version 2 of the License, or
-    (at your option) any later version.
-
-    Flycast is distributed in the hope that it will be useful,
-    but WITHOUT ANY WARRANTY; without even the implied warranty of
-    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-    GNU General Public License for more details.
-
-    You should have received a copy of the GNU General Public License
-    along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
-*/
-//
-// Round sphere meshes (Virtua Tennis ball) at render time.
+// Round Ball (rend.SmoothModels): rounds sphere meshes (the Virtua Tennis ball) at render time.
+// A pass over Flycast's TA display lists, called from ta_vtx.cpp when a list is parsed, before any
+// renderer sees it: it works the same with every renderer and does not touch the game.
 //
 // The game draws its ball as a once-subdivided icosahedron (42 vertices, 80 triangles), which looks
 // like a polygon in close-ups at high resolutions. The TA only receives screen-space vertices after

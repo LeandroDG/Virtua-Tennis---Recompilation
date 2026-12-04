@@ -6,7 +6,7 @@ Only the textures listed in FACES are touched; everything else (hands, bodies, c
 upscale. Each face is mapped onto the FFHQ 512x512 layout with an affine transform from three points (eyes
 and mouth centre, measured on the 256x256 original), restored, warped back onto the upscaled texture and
 blended in with a feathered oval mask (stronger on the 64x64 faces: there the plain upscale has only smudges
-for eyes, and an even mix shows a sharp eye over a blurred one). The face textures are front-facing photos
+for eyes, and an even mix shows a sharp eye over a blurred one; KEEP_HALF lists the exceptions). The face textures are front-facing photos
 stretched to fit the head mesh UVs; the affine transform undoes that stretch for the model and puts it back afterwards.
 
 FACES is keyed by the decoded image name extract.py writes (xxh64 of the original texture), so it depends

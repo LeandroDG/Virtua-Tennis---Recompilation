@@ -16,6 +16,7 @@
     You should have received a copy of the GNU General Public License
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
+#include "rend/depth_tie.h"
 #include "types.h"
 #include "hw/pvr/Renderer_if.h"
 #include <d3d11.h>
@@ -60,6 +61,8 @@ struct DX11OITRenderer : public DX11Renderer
 		int use_alpha1;
 		int ignore_tex_alpha0;
 		int ignore_tex_alpha1;
+		// Colour pass depth tie test, see rend/depth_tie.h (0: off)
+		float depthTieBias;
 	};
 
 	bool Init() override
@@ -269,6 +272,10 @@ struct DX11OITRenderer : public DX11Renderer
 			constants.ignore_tex_alpha0 = gp->tsp.IgnoreTexA;
 			constants.ignore_tex_alpha1 = gp->tsp1.IgnoreTexA;
 		}
+		// Depth ties of opaque/punch-through GREATER/GEQUAL polygons (see rend/depth_tie.h)
+		const bool depthTie = pass == DX11OITShaders::Color && Type != ListType_Translucent && depthTieBias() > 0.f
+				&& depthTieApplies(Type == ListType_Punch_Through ? 6 : gp->isp.DepthMode);
+		constants.depthTieBias = depthTie ? depthTieShaderBias(Type == ListType_Opaque, *gp, *rendContext) : 0.f;
 		D3D11_MAPPED_SUBRESOURCE mappedSubres;
 		deviceContext->Map(pxlPolyConstants, 0, D3D11_MAP_WRITE_DISCARD, 0, &mappedSubres);
 		memcpy(mappedSubres.pData, &constants, sizeof(constants));
@@ -316,6 +323,8 @@ struct DX11OITRenderer : public DX11Renderer
 		int zfunc;
 		if (Type == ListType_Punch_Through || SortingEnabled)
 			zfunc = 6; // GEQ
+		else if (depthTie && constants.depthTieBias < 0.f)
+			zfunc = 6; // GEQ: lighter fragment wins ties
 		else
 			zfunc = gp->isp.DepthMode;
 
@@ -571,10 +580,13 @@ struct DX11OITRenderer : public DX11Renderer
 			//
 			deviceContext->OMSetRenderTargetsAndUnorderedAccessViews(1, &opaqueRenderTarget.get(), depthTexView, 0, D3D11_KEEP_UNORDERED_ACCESS_VIEWS, nullptr, nullptr);
 		    deviceContext->PSSetShaderResources(4, 1, &stencilView.get());
+		    if (depthTieBias() > 0.f)
+		    	deviceContext->PSSetShaderResources(6, 1, &depthView.get());
 
 			drawList<ListType_Opaque, false, DX11OITShaders::Color>(rendContext->global_param_op, previous_pass.op_count, op_count);
 			drawList<ListType_Punch_Through, false, DX11OITShaders::Color>(rendContext->global_param_pt, previous_pass.pt_count, pt_count);
 		    deviceContext->PSSetShaderResources(4, 1, &nullView);
+		    deviceContext->PSSetShaderResources(6, 1, &nullView);
 
 			//
 			// PASS 3: Render TR to a-buffers

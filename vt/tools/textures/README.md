@@ -70,11 +70,12 @@ restored, and mapped back. Colour variants and copies of a listed face are found
 reuse its points (VT2: 18 faces -> 40 textures; VT1: 8).
 
 The same step also runs on faces outside the head textures:
-- the player photos in the menus and player select (VT2: 82 textures, VT1: 10);
+- the player photos in the menus and player select (VT2: 84 textures, including the two halves of the title photo; VT1: 10);
 - the 64x64 heads of the other characters (25).
 
 Their eyes and mouth were found with OpenCV's YuNet face detector. The eye centres were corrected by hand
-where the detector was off, and every face was checked one by one. Left out: ears, the tinted title
+where the detector was off, and every face was checked one by one. The two Williams sisters photos of the VT2
+title are included (their blue tint is kept). Left out: ears, the other tinted title
 illustrations, faces cut by an atlas edge, the crowd and camera crew (at 12-17 px the model invents odd
 faces), and `7b71c170` (the model paints glasses on it, whatever the points). Many photos are VQ-compressed,
 so the model sees a lightly blurred copy (0.7 texel), which gives cleaner eyes.

@@ -92,10 +92,13 @@
   "25c94039f8b6749c",
   "e79d407e4178632e"
  ],
- "photo_faces_doc": "Player photos (menus, player select): one entry per face, points in pixels of the upright original. Found with OpenCV's YuNet (face_detection_yunet_2023mar, score >= 0.8, face >= 12 px), eye centres corrected by hand where the detector was off, checked one by one (ears, tinted title illustrations, faces cut by an atlas edge, crowd and camera crew, and 7b71c170, where the model paints glasses whatever the points, left out). Many are VQ-compressed, so the model sees a copy blurred by photo_dedither texels and photo_keep_colour replaces --keep-colour.",
+ "photo_faces_doc": "Player photos (menus, player select): one entry per face, points in pixels of the upright original. Found with OpenCV's YuNet (face_detection_yunet_2023mar, score >= 0.8, face >= 12 px), eye centres corrected by hand where the detector was off, checked one by one (ears, tinted title illustrations (except the two Williams sisters photos of the VT2 title, which keep their tint), faces cut by an atlas edge, crowd and camera crew, and 7b71c170, where the model paints glasses whatever the points, left out). Many are VQ-compressed, so the model sees a copy blurred by photo_dedither texels and photo_keep_colour replaces --keep-colour.",
  "photo_dedither": 0.7,
  "photo_keep_colour": 1.0,
  "photo_faces": {
+  "0070eca4b90c9f53": [
+   [188.2, 64.7, 229.3, 66.9, 205.4, 112.9]
+  ],
   "0b2b18f3dfcf41aa": [
    [122, 44, 142.3, 43.3, 134.3, 65.8]
   ],
@@ -403,6 +406,9 @@
   ],
   "6e8eeb86849c7c35": [
    [99.8, 60.5, 121.1, 60.5, 108.2, 87.2]
+  ],
+  "7b9965770110eeec": [
+   [113.2, 77.7, 160.8, 79.8, 135.1, 133.9]
   ],
   "7cd5c3bc826d2f24": [
    [108.3, 56.5, 131.7, 57.2, 119.8, 85.1]

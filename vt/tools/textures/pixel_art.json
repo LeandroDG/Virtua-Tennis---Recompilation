@@ -1,0 +1,6 @@
+{
+ "_doc": "Textures that pixelart.py scales with Scale4x + a light blur instead of the upscale model, keyed by decoded image name (xxh64 of the original). Found by comparing every VQ texture's upscale, downscaled back, with its original and checking the outliers by eye; the flags are redrawn by flags.py instead.",
+ "textures": {
+  "8cf058ea02bd13af": "VT1 player profile labels (NAME, BIRTH DATE, ...): VQ block noise inside outlined letters becomes stripes and holes"
+ }
+}

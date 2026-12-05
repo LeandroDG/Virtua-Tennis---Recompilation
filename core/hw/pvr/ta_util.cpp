@@ -395,7 +395,7 @@ void makePrimRestartIndex(std::vector<PolyParam>& polys, int first, int end, boo
 		{
 			// Curved by the GPU (ta_model_smooth.cpp): the strip the CPU path builds (emitGrid: rows joined
 			// by degenerate triangles; the original triangle where it's behind the camera), as GPU vertex
-			// numbers: the same triangles in the same order, for the ray tracer too. The drawer adds
+			// numbers: the same triangles in the same order. The drawer adds
 			// verts.size() (SmoothGpuFrame::idxRanges)
 			const rend_context::SmoothGpuFrame::Poly& gp = ctx.smoothGpu.polys[poly->smoothGpu - 1];
 			const u32 start = (u32)ctx.idx.size();
@@ -516,6 +516,7 @@ void makeIndex(std::vector<PolyParam>& polys, int first, int end, bool merge, re
 {
 	if (first >= (int)polys.size())
 		return;
+	// (no GPU-smoothed polys here: those only come with primitive restart, Vulkan's makePrimRestartIndex)
 	PolyParam *last_poly = nullptr;
 	const PolyParam *end_poly = polys.data() + end;
 	bool cullingReversed = false;

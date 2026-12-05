@@ -957,7 +957,7 @@ inline u64 seamCell(s32 cx, s32 cy) {
 }
 const SeamVertex *findSeamVertex(float x, float y, float z)
 {
-	const s32 cx = (s32)std::floor(x * 4.f), cy = (s32)std::floor(y * 4.f);
+	const s32 cx = toInt(std::floor(x * 4.f)), cy = toInt(std::floor(y * 4.f));
 	for (s32 dy = -1; dy <= 1; dy++)
 		for (s32 dx = -1; dx <= 1; dx++)
 		{
@@ -973,7 +973,7 @@ const SeamVertex *findSeamVertex(float x, float y, float z)
 void addSeamVertex(const Vertex& v)
 {
 	if (findSeamVertex(v.x, v.y, v.z) == nullptr)
-		seamVertices[seamCell((s32)std::floor(v.x * 4.f), (s32)std::floor(v.y * 4.f))].push_back({ v.x, v.y, v.z });
+		seamVertices[seamCell(toInt(std::floor(v.x * 4.f)), toInt(std::floor(v.y * 4.f)))].push_back({ v.x, v.y, v.z });
 }
 
 inline bool screenLess(const Vertex& a, const Vertex& b) {
@@ -1201,7 +1201,7 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		const int n = model.level;
 		// On the GPU (opaque and punch-through curved strips): a record per triangle, the vertices are
 		// written by smooth_gpu.cpp's compute shader with the same arithmetic as below
-		if (gpu && match.polys != &ctx.global_param_tr && !s.decal && !match.flatShaded && n <= MaxGridSide)
+		if (gpu && match.polys != &ctx.global_param_tr && !s.decal && !match.flatShaded && n <= 15)	// (n: 4 bits in the record)
 		{
 			rend_context::SmoothGpuFrame& G = ctx.smoothGpu;
 			if (drawMatrix[match.draw] < 0)
@@ -1273,7 +1273,8 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 				// open edges: the first triangle to draw one computes its points (straight: along the
 				// screen line between the corners, flag bit e; curved: its own), the others copy them
 				u32 flags = 0;
-				const u32 open = s.triOpen[k];
+				// (behind the camera: no seam points given or taken, as the CPU path's sealEdges isn't called)
+				const u32 open = triOk ? s.triOpen[k] : 0;
 				u8 edgeCopied = 0;	// (bit e: its points copied from an earlier triangle)
 				for (u32 e = 0; e < 3; e++)
 				{

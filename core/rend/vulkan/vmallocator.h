@@ -74,7 +74,7 @@ public:
 		vk::detail::resultCheck(static_cast<vk::Result>(res), "vmaMapMemory failed");
 		VkMemoryPropertyFlags flags;
 		vmaGetMemoryTypeProperties(allocator, allocInfo.memoryType, &flags);
-		if ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
+		if ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
 			vmaInvalidateAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
 		return p;
 	}
@@ -84,7 +84,7 @@ public:
 			return;
 		VkMemoryPropertyFlags flags;
 		vmaGetMemoryTypeProperties(allocator, allocInfo.memoryType, &flags);
-		if ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
+		if ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
 			vmaFlushAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
 		vmaUnmapMemory(allocator, allocation);
 	}

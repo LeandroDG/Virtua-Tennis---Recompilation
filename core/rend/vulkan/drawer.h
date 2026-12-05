@@ -54,6 +54,16 @@ protected:
 		}
 	}
 
+	// The main buffer (vertices, indices, uniforms), written once per frame by the CPU and read by the GPU:
+	// preferably in video memory, mapped (the BAR window), else host memory as before.
+	// Not on Apple: all host-visible memory is device local there, and BufferData has workarounds for MoltenVK.
+	static constexpr vk::MemoryPropertyFlags MainBufferMemory = vk::MemoryPropertyFlagBits::eHostVisible
+			| vk::MemoryPropertyFlagBits::eHostCoherent
+#ifndef __APPLE__
+			| vk::MemoryPropertyFlagBits::eDeviceLocal
+#endif
+			;
+
 	BufferData* GetMainBuffer(u32 size, vk::BufferUsageFlags extraFlags = {})
 	{
 		const vk::BufferUsageFlags usageFlags
@@ -71,11 +81,11 @@ protected:
 				while (newSize < size)
 					newSize *= 2;
 				INFO_LOG(RENDERER, "Increasing main buffer size %zd -> %d", buffer->bufferSize, newSize);
-				buffer = new BufferData(newSize, usageFlags);
+				buffer = new BufferData(newSize, usageFlags, MainBufferMemory);
 			}
 		}
 		else {
-			buffer = new BufferData(std::max(512 * 1024u, size), usageFlags);
+			buffer = new BufferData(std::max(512 * 1024u, size), usageFlags, MainBufferMemory);
 		}
 
 		class BufferHolder : public Deletable

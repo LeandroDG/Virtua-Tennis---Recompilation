@@ -61,6 +61,10 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 // Hash of the model's data, to detect a different model loaded at the same address
 u64 modelSmoothHash(u32 addr);
 
+// Set by the renderer (Vulkan) that evaluates the curved triangles on the GPU: modelSmoothApply then
+// only records them (rend_context::smoothGpu) and the renderer's compute shader writes the vertices
+extern bool modelSmoothGpu;
+
 // Render thread, once per TA list: the list's draw calls
 void modelSmoothBegin(const std::vector<ModelSmoothDraw>& draws);
 // Render thread, before the index is built: replaces the strips drawn by these calls with the

@@ -1415,6 +1415,7 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 	vd_ctx = ctx;
 
 	ta_parse_reset();
+	vd_rc.smoothGpu.clear();
 
 	PolyParam *bgpp = &vd_rc.global_param_op.front();
 	if (bgpp->pcw.Texture)

@@ -56,9 +56,13 @@ struct PolyParam
 	int lightModel;
 	bool envMapping[2];
 	bool constantColor[2];
+	// Smooth Characters on the GPU: 1 + index of its entry in rend_context::smoothGpu.polys
+	// (its vertices are written by a compute shader, see SmoothGpuFrame), 0 otherwise
+	u32 smoothGpu;
 
 	void init()
 	{
+		smoothGpu = 0;
 		first = 0;
 		count = 0;
 		texture = nullptr;
@@ -281,9 +285,39 @@ struct rend_context
 	// models drawn into this list, to be smoothed (see ta_model_smooth.cpp)
 	std::vector<ModelSmoothDraw> modelDraws;
 
+	// Smooth Characters evaluated on the GPU (Vulkan): the curved triangles' vertices are written by a
+	// compute shader into the main buffer right after verts (vertex verts.size() + i), see
+	// ta_model_smooth.cpp and rend/vulkan/smooth_gpu.cpp
+	struct SmoothGpuFrame
+	{
+		// one record per curved triangle (TriWords words, see smooth_gpu.cpp)
+		static constexpr u32 TriWords = 17;
+		std::vector<u32> tris;
+		std::vector<float> data;		// model-space grid points, corner normals
+		std::vector<float> matrices;	// 16 floats per draw call
+		std::vector<u32> copies;		// (destination, source) vertex pairs: seam points shared by two strips
+		struct Poly { u32 vertBase, triCount, n, firstTri; };	// (firstTri: its first record in tris)
+		std::vector<Poly> polys;
+		struct Range { u32 first, end; };
+		std::vector<Range> idxRanges;	// index entries holding GPU vertex numbers (relative to verts.size())
+		u32 vertCount = 0;
+		bool patched = false;			// idxRanges made absolute (by the drawer)
+		void clear() {
+			tris.clear();
+			data.clear();
+			matrices.clear();
+			copies.clear();
+			polys.clear();
+			idxRanges.clear();
+			vertCount = 0;
+			patched = false;
+		}
+	} smoothGpu;
+
 	void Clear()
 	{
 		modelDraws.clear();
+		smoothGpu.clear();
 		idx.clear();
 		global_param_op.clear();
 		global_param_pt.clear();

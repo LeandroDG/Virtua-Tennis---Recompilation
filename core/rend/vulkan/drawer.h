@@ -23,6 +23,7 @@
 #include "vulkan.h"
 #include "buffer.h"
 #include "commandpool.h"
+#include "smooth_gpu.h"
 #include "pipeline.h"
 #include "shaders.h"
 #include "texture.h"
@@ -224,6 +225,7 @@ public:
 	{
 		descriptorSets.term();
 		mainBuffers.clear();
+		smoothGpu.term();
 	}
 
 	bool Draw(const Texture *fogTexture, const Texture *paletteTexture);
@@ -259,6 +261,7 @@ protected:
 	vk::CommandBuffer currentCommandBuffer;
 	SamplerManager *samplerManager = nullptr;
 	bool renderPassStarted = false;
+	VulkanSmoothGpu smoothGpu;
 
 private:
 	void SortTriangles();

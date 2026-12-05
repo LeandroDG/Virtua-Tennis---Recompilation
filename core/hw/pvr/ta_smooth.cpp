@@ -194,8 +194,9 @@ bool roundSphere(std::vector<PolyParam>& polys, size_t first, size_t end, rend_c
 		}
 	}
 
-	// Subdivision level: keep the silhouette within ~1/4 pixel of the true circle at the output resolution
-	const double scale = config::RenderResolution / 480.0;
+	// Subdivision level: keep the silhouette within ~1/4 pixel of the true circle in the picture shown
+	// (supersampling's extra pixels are averaged away)
+	const double scale = config::shownPictureHeight() / 480.0;
 	const double radiusPx = std::max(e.axes.x, e.axes.y) / e.center.z * scale;
 	const double maxAngle = radiusPx > 0.25 ? 2 * std::acos(std::max(0.0, 1 - 0.25 / radiusPx)) : PI;
 	const int n = std::clamp((int)std::ceil(maxEdgeAngle / maxAngle), 1, 8);

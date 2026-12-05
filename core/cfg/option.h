@@ -488,6 +488,9 @@ int outputPictureHeight();
 int supersampledHeight(int outputHeight, int factor, bool *clamped = nullptr);
 void applySupersampling();
 #endif
+// Height of the picture shown, at most RenderResolution: for detail levels that supersampling's extra
+// pixels (averaged away) shouldn't raise
+int shownPictureHeight();
 extern Option<bool> IntegerScale;
 extern Option<bool> LinearInterpolation;
 extern Option<bool> VSync;

@@ -149,11 +149,16 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 				gui_takeScreenshot();
 			break;
 		case EMU_BTN_HDTEXTURES:
-			if (pressed && custom_texture.enabled())
+			if (!pressed)
+				break;
+			if (custom_texture.enabled())
 			{
 				custom_texture.toggleSuspended();
 				rend_resetTextureCache();
+				os_notify(custom_texture.isSuspended() ? i18n::T("HD textures: off") : i18n::T("HD textures: on"), 2000);
 			}
+			else
+				os_notify(i18n::T("HD textures: not loaded"), 3000, i18n::T("Turn on Load Custom Textures in Video settings"));
 			break;
 		case EMU_BTN_SMOOTHING:
 			// off -> Round Ball -> Round Ball + Smooth Characters -> off

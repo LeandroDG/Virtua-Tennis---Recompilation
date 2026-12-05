@@ -38,7 +38,8 @@
 namespace rttdefer
 {
 
-// The renderer's side of a pending pass
+// The renderer's side of a pending pass. Its methods run on any thread; it is only destroyed by
+// collect(), on the renderer thread, so that it can hold renderer resources.
 class Source
 {
 public:
@@ -56,7 +57,15 @@ enum class State
 	Overwritten,	// the game wrote over (part of) it before it reached VRAM
 	Dropped,		// never written: replaced by a later pass, or a savestate was loaded
 };
-using StatePtr = std::shared_ptr<std::atomic<State>>;
+struct Status
+{
+	std::atomic<State> state { State::Pending };
+	u64 vramHash = 0;	// hashVram of the pass area right after it was written (set before state becomes Written)
+};
+using StatePtr = std::shared_ptr<Status>;
+
+// Hash of the rows of a pass in VRAM (width x height 16-bit pixels, stride in pixels)
+u64 hashVram(u32 address, u32 width, u32 height, u32 stride);
 
 extern std::atomic<int> pendingCount;
 
@@ -76,6 +85,9 @@ void resolveAll();
 void poll();
 // Forgets the pending passes (savestate loaded, reset)
 void drop();
+// Renderer thread: destroys the sources of the passes no longer pending once their GPU work is done.
+// all: the GPU is idle, destroy them all.
+void collect(bool all);
 
 // The game reads SH4 address addr (size bytes) outside system RAM
 static inline void cpuRead(u32 addr, u32 size)

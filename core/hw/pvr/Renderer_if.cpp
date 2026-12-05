@@ -697,8 +697,9 @@ bool rend_is_enabled() {
 
 void rend_serialize(Serializer& ser)
 {
-	// VRAM is saved next: render-to-texture passes still on their way go in first
-	rttdefer::resolveAll();
+	// VRAM is saved next: render-to-texture passes still on their way go in first (rollback states don't have VRAM)
+	if (!ser.rollback())
+		rttdefer::resolveAll();
 	ser << fb_w_cur;
 	ser << render_called;
 	ser << fb_dirty;
@@ -707,7 +708,8 @@ void rend_serialize(Serializer& ser)
 }
 void rend_deserialize(Deserializer& deser)
 {
-	rttdefer::drop();
+	if (!deser.rollback())
+		rttdefer::drop();
 	deser >> fb_w_cur;
 	if (deser.version() >= Deserializer::V20)
 	{

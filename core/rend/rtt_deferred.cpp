@@ -20,7 +20,9 @@
 #include "TexCache.h"
 #include "hw/pvr/pvr_mem.h"
 
+#include <xxhash.h>
 #include <algorithm>
+#include <iterator>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -36,6 +38,7 @@ struct Pass
 {
 	u32 address;
 	u32 size;			// bytes of VRAM covered
+	u32 pitch;			// bytes per line
 	u32 width;
 	u32 height;
 	FB_W_CTRL_type fbWCtrl;
@@ -57,9 +60,16 @@ struct Pass
 
 std::recursive_mutex mutex;
 std::vector<Pass> passes;	// oldest first
+std::vector<std::unique_ptr<Source>> retired;	// no longer pending, destroyed by collect()
 
 void updateCount() {
 	pendingCount.store((int)passes.size(), std::memory_order_relaxed);
+}
+
+void retire(Pass& pass, State state)
+{
+	pass.state->state.store(state);
+	retired.push_back(std::move(pass.source));
 }
 
 // Writes the pass to VRAM, keeping the pixels the game changed since it was rendered
@@ -68,22 +78,32 @@ void write(Pass& pass)
 	pass.source->ready(true);
 	std::vector<u32> rgba(pass.width * pass.height);
 	pass.source->read((u8 *)rgba.data());
-	// WriteTextureToVRam may step past the covered size when the line stride is smaller than the width
+	// WriteTextureToVRam steps through pitch x height bytes (width x height pixels when the line stride is
+	// smaller than the width), which can be more than the covered size when that was cut at the end of VRAM
 	const u32 count = pass.size / 2;
-	std::vector<u16> pixels(std::max<size_t>(count, (size_t)pass.width * pass.height));
+	std::vector<u16> pixels(std::max((size_t)pass.pitch / 2 * pass.height, (size_t)pass.width * pass.height));
 	std::copy(pass.before.begin(), pass.before.end(), pixels.begin());
 	WriteTextureToVRam(pass.width, pass.height, (const u8 *)rgba.data(), pixels.data(), pass.fbWCtrl, pass.linestride, pass.clip);
 
+	// Only the first width pixels of each line belong to the pass, the rest of the line stride is other data
+	const u32 linePixels = pass.pitch / 2;
+	const u32 passPixels = std::min(pass.width, linePixels);
 	u16 *dst = (u16 *)&vram[pass.address];
 	bool overwritten = false;
 	for (u32 i = 0; i < count; i++)
 	{
 		if (dst[i] != pass.before[i])
-			overwritten = true;
+		{
+			if (i % linePixels < passPixels)
+				overwritten = true;
+		}
 		else if (dst[i] != pixels[i])
 			dst[i] = pixels[i];
 	}
-	pass.state->store(overwritten ? State::Overwritten : State::Written);
+	// Same rows and stride as the hi-res registry checks (rend/hires_rtt.h)
+	if (!overwritten)
+		pass.state->vramHash = hashVram(pass.address, pass.width, pass.height, pass.linestride / 2);
+	retire(pass, overwritten ? State::Overwritten : State::Written);
 }
 
 template<typename Pred>
@@ -104,22 +124,32 @@ void writeIf(Pred pred)
 
 }
 
+u64 hashVram(u32 address, u32 width, u32 height, u32 stride)
+{
+	u64 hash = 0;
+	for (u32 y = 0; y < height; y++)
+	{
+		u32 rowAddr = (address + y * stride * 2) & VRAM_MASK;
+		u32 len = std::min(width * 2, VRAM_SIZE - rowAddr);
+		hash = XXH64(&vram[rowAddr], len, hash);
+	}
+	return hash;
+}
+
 StatePtr add(u32 address, u32 width, u32 height, FB_W_CTRL_type fbWCtrl, u32 linestride, const Rect& clip,
 		std::unique_ptr<Source> source)
 {
 	Pass pass;
 	pass.address = address & VRAM_MASK & ~1u;
-	const u32 pitch = linestride != 0 ? linestride : width * 2;
-	pass.size = std::min(pitch * height, VRAM_SIZE - pass.address) & ~1u;
+	pass.pitch = linestride != 0 ? linestride : width * 2;
+	pass.size = std::min(pass.pitch * height, VRAM_SIZE - pass.address) & ~1u;
 	pass.width = width;
 	pass.height = height;
 	pass.fbWCtrl = fbWCtrl;
 	pass.linestride = linestride;
 	pass.clip = clip;
-	pass.before.resize(pass.size / 2);
-	memcpy(pass.before.data(), &vram[pass.address], pass.size);
 	pass.source = std::move(source);
-	pass.state = std::make_shared<std::atomic<State>>(State::Pending);
+	pass.state = std::make_shared<Status>();
 	StatePtr state = pass.state;
 
 	std::lock_guard<std::recursive_mutex> lock(mutex);
@@ -128,7 +158,7 @@ StatePtr add(u32 address, u32 width, u32 height, FB_W_CTRL_type fbWCtrl, u32 lin
 	{
 		if (it->sameArea(pass))
 		{
-			it->state->store(State::Dropped);
+			retire(*it, State::Dropped);
 			it = passes.erase(it);
 		}
 		else
@@ -136,6 +166,9 @@ StatePtr add(u32 address, u32 width, u32 height, FB_W_CTRL_type fbWCtrl, u32 lin
 	}
 	// Any other overlap: the older pass goes first
 	writeIf([&pass](const Pass& p) { return p.overlaps(pass.address, pass.size); });
+	// Only now, with the older passes in VRAM: what the game writes from here on is kept
+	pass.before.resize(pass.size / 2);
+	memcpy(pass.before.data(), &vram[pass.address], pass.size);
 	passes.push_back(std::move(pass));
 	updateCount();
 	return state;
@@ -175,9 +208,23 @@ void drop()
 {
 	std::lock_guard<std::recursive_mutex> lock(mutex);
 	for (Pass& pass : passes)
-		pass.state->store(State::Dropped);
+		retire(pass, State::Dropped);
 	passes.clear();
 	updateCount();
+}
+
+void collect(bool all)
+{
+	std::vector<std::unique_ptr<Source>> done;
+	{
+		std::lock_guard<std::recursive_mutex> lock(mutex);
+		auto it = std::partition(retired.begin(), retired.end(), [all](const std::unique_ptr<Source>& s) {
+			return !all && !s->ready(false);
+		});
+		std::move(it, retired.end(), std::back_inserter(done));
+		retired.erase(it, retired.end());
+	}
+	// Destroyed here, on the renderer thread, outside the lock
 }
 
 }

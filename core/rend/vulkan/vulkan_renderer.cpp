@@ -69,6 +69,7 @@ void BaseVulkanRenderer::Term()
 	quadPipeline.reset();
 	// Passes not in VRAM yet: written now, before their buffers go away
 	rttdefer::resolveAll();
+	rttdefer::collect(true);
 	textureCache.Clear();
 	hiresRttCache.term();
 	fogTexture = nullptr;

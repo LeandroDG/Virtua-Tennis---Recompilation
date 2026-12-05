@@ -147,6 +147,14 @@ public:
 		return e;
 	}
 
+	// Forgets the entries overlapping [address, address + size)
+	void erase(u32 address, u32 size)
+	{
+		entries.erase(std::remove_if(entries.begin(), entries.end(), [&](const Entry& e) {
+			return e.address < address + size && address < e.address + e.stride * 2 * e.height;
+		}), entries.end());
+	}
+
 	// Entry to sample for this texture lookup, or nullptr to use the VRAM copy
 	Entry *find(TSP tsp, TCW tcw)
 	{
@@ -170,14 +178,14 @@ public:
 				return nullptr;
 			if (e.deferred)
 			{
-				const rttdefer::State state = e.deferred->load();
+				const rttdefer::State state = e.deferred->state.load();
 				if (state == rttdefer::State::Pending)
 					return e.data ? &e : nullptr;
-				// Now in VRAM: from here on the hash tells when the game overwrites it
+				// Now in VRAM: from here on the hash taken when it was written tells when the game overwrites it
 				e.valid = state == rttdefer::State::Written;
 				if (e.valid)
-					e.vramHash = hashVram(e.address, e.width, e.height, e.stride);
-				e.checkedFrame = FrameCount;
+					e.vramHash = e.deferred->vramHash;
+				e.checkedFrame = ~0u;
 				e.deferred.reset();
 			}
 			if (e.checkedFrame != FrameCount)
@@ -196,16 +204,8 @@ public:
 	}
 
 private:
-	static u64 hashVram(u32 address, u32 width, u32 height, u32 stride)
-	{
-		u64 hash = 0;
-		for (u32 y = 0; y < height; y++)
-		{
-			u32 rowAddr = (address + y * stride * 2) & VRAM_MASK;
-			u32 len = std::min(width * 2, VRAM_SIZE - rowAddr);
-			hash = XXH64(&vram[rowAddr], len, hash);
-		}
-		return hash;
+	static u64 hashVram(u32 address, u32 width, u32 height, u32 stride) {
+		return rttdefer::hashVram(address, width, height, stride);
 	}
 
 	static constexpr size_t MaxEntries = 8;

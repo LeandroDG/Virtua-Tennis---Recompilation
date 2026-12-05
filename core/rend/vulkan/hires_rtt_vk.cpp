@@ -29,43 +29,54 @@ static vk::ImageSubresourceLayers colorLayer(u32 level) {
 
 namespace {
 
-// A pass read back to a host buffer, done when its fence is signaled
+// A pass read back to a host buffer, done when its fence is signaled. Mapped and destroyed on the renderer
+// thread (the allocator isn't thread-safe); ready() and read() may run on the emulator thread.
 class ReadbackSource : public rttdefer::Source
 {
 public:
 	ReadbackSource(HiresRttCache::Readback readback, vk::UniqueFence fence, u32 width, u32 height)
-		: readback(std::move(readback)), fence(std::move(fence)), width(width), height(height) {}
+		: readback(std::move(readback)), fence(std::move(fence)), width(width), height(height)
+	{
+		mapped = (const u8 *)this->readback.buffer->MapMemory();
+	}
+	~ReadbackSource() override
+	{
+		// collect() only destroys it once the fence is signaled or the device is idle
+		readback.buffer->UnmapMemory();
+	}
 
 	bool ready(bool wait) override
 	{
 		vk::Device device = VulkanContext::Instance()->GetDevice();
-		if (wait)
-		{
-			vk::Result res = device.waitForFences(*fence, true, UINT64_MAX);
-			if (res != vk::Result::eSuccess)
-				WARN_LOG(RENDERER, "RTT read-back: waitForFences failed %d", (int)res);
+		try {
+			if (wait)
+			{
+				vk::Result res = device.waitForFences(*fence, true, UINT64_MAX);
+				if (res != vk::Result::eSuccess)
+					WARN_LOG(RENDERER, "RTT read-back: waitForFences failed %d", (int)res);
+				return true;
+			}
+			return device.getFenceStatus(*fence) == vk::Result::eSuccess;
+		} catch (const vk::SystemError& e) {
+			// Device lost: nothing more will come, don't wait for it
+			WARN_LOG(RENDERER, "RTT read-back: %s", e.what());
 			return true;
 		}
-		return device.getFenceStatus(*fence) == vk::Result::eSuccess;
 	}
 
 	void read(u8 *rgba) override
 	{
+		readback.buffer->allocation.InvalidateMemory();
 		if (readback.width == width && readback.height == height)
-		{
-			readback.buffer->download(width * height * 4, rgba);
-		}
+			memcpy(rgba, mapped, width * height * 4);
 		else
-		{
-			std::vector<u8> mip(readback.width * readback.height * 4);
-			readback.buffer->download(mip.size(), mip.data());
-			hiresRttResample(mip.data(), readback.width, readback.height, rgba, width, height);
-		}
+			hiresRttResample(mapped, readback.width, readback.height, rgba, width, height);
 	}
 
 private:
 	HiresRttCache::Readback readback;
 	vk::UniqueFence fence;
+	const u8 *mapped = nullptr;
 	u32 width;
 	u32 height;
 };
@@ -167,7 +178,11 @@ void HiresRttCache::store(const rend_context& ctx, u32 texAddress, u32 width, u3
 		rttdefer::StatePtr deferred)
 {
 	if (!pending)
+	{
+		// 1555 pass: older entries in its area are stale from now on, lookups go through VRAM
+		registry.erase(texAddress, ctx.fb_W_LINESTRIDE * 8 * height);
 		return;
+	}
 	auto& e = registry.store(ctx, texAddress, width, height, scale, std::move(deferred));
 	e.data = std::make_unique<Data>();
 	e.data->image = std::move(pending);
@@ -244,6 +259,7 @@ void HiresRttCache::deferVramCopy(const rend_context& ctx, u32 texAddress, Readb
 	const u32 width = ctx.framebufferWidth / scale;
 	const u32 height = ctx.framebufferHeight / scale;
 	// Signaled once everything submitted so far, the pass included, is done
+	rttdefer::collect(false);
 	VulkanContext *context = VulkanContext::Instance();
 	vk::UniqueFence fence = context->GetDevice().createFenceUnique(vk::FenceCreateInfo());
 	context->SubmitCommandBuffers({}, *fence);

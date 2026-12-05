@@ -584,72 +584,21 @@ void TextureDrawer::EndRenderPass()
 {
 	currentCommandBuffer.endRenderPass();
 
-	u32 fbw = rendContext->framebufferWidth;
-	u32 fbh = rendContext->framebufferHeight;
-
-	const int scale = std::max(1, rendContext->rttScale);
-
+	// Copy to VRAM: written once the GPU is done, or when something needs it (rend/rtt_deferred.h)
+	HiresRttCache::Readback readback;
 	if (config::RenderToTextureBuffer)
-	{
-		if (scale > 1)
-		{
-			// High-resolution pass: box-filtered down to the native size for VRAM
-			hiresRttCache.downsample(currentCommandBuffer, colorAttachment->GetImage(), *colorAttachment->GetBufferData()->buffer, fbw, fbh, scale);
-			fbw /= scale;
-			fbh /= scale;
-		}
-		else
-		{
-			vk::BufferImageCopy copyRegion(0, fbw, fbh,
-					vk::ImageSubresourceLayers(vk::ImageAspectFlagBits::eColor, 0, 0, 1), vk::Offset3D(0, 0, 0),
-					vk::Extent3D(fbw, fbh, 1));
-			currentCommandBuffer.copyImageToBuffer(colorAttachment->GetImage(), vk::ImageLayout::eTransferSrcOptimal,
-					*colorAttachment->GetBufferData()->buffer, copyRegion);
-		}
-
-		vk::BufferMemoryBarrier bufferMemoryBarrier(
-				vk::AccessFlagBits::eTransferWrite,
-				vk::AccessFlagBits::eHostRead,
-				vk::QueueFamilyIgnored,
-				vk::QueueFamilyIgnored,
-				*colorAttachment->GetBufferData()->buffer,
-				0,
-				vk::WholeSize);
-		currentCommandBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
-						vk::PipelineStageFlagBits::eHost, {}, nullptr, bufferMemoryBarrier, nullptr);
-	}
+		readback = hiresRttCache.recordReadback(currentCommandBuffer, colorAttachment->GetImage(), *rendContext);
 	currentCommandBuffer.end();
 
 	currentCommandBuffer = nullptr;
+	commandPool->EndFrame();
 
 	if (config::RenderToTextureBuffer)
 	{
-		commandPool->EndFrameAndWait();
-
-		u16 *dst = (u16 *)&vram[textureAddr];
-
-		PixelBuffer<u32> tmpBuf;
-		tmpBuf.init(fbw, fbh);
-		// Mip level read back by the high-resolution downsample, bigger than native when the scale isn't a power of two
-		const u32 readW = scale > 1 ? rendContext->framebufferWidth >> hiresRttMipLevel(scale) : fbw;
-		const u32 readH = scale > 1 ? rendContext->framebufferHeight >> hiresRttMipLevel(scale) : fbh;
-		if (readW == fbw && readH == fbh)
-		{
-			colorAttachment->GetBufferData()->download(fbw * fbh * 4, tmpBuf.data());
-		}
-		else
-		{
-			std::vector<u8> mip(readW * readH * 4);
-			colorAttachment->GetBufferData()->download(mip.size(), mip.data());
-			hiresRttResample(mip.data(), readW, readH, (u8 *)tmpBuf.data(), fbw, fbh);
-		}
-		WriteTextureToVRam(fbw, fbh, (u8 *)tmpBuf.data(), dst, rendContext->fb_W_CTRL, rendContext->fb_W_LINESTRIDE * 8, rendContext->fbClip);
-		if (scale > 1)
-			hiresRttCache.store(*rendContext, textureAddr, fbw, fbh, scale, commandPool);
+		hiresRttCache.deferVramCopy(*rendContext, textureAddr, std::move(readback), commandPool);
 	}
 	else
 	{
-		commandPool->EndFrame();
 		//memset(&vram[fb_rtt.TexAddr << 3], '\0', size);
 
 		texture->dirty = 0;

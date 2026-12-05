@@ -3,6 +3,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         CustomTexture.h
         osd.cpp
         osd.h
+        rtt_deferred.cpp
+        rtt_deferred.h
         sorter.cpp
         sorter.h
         TexCache.cpp

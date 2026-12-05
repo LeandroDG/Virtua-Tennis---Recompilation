@@ -78,6 +78,14 @@ public:
 			vmaInvalidateAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
 		return p;
 	}
+	// Makes GPU writes visible to a mapping kept open (host cached, not coherent memory)
+	void InvalidateMemory() const
+	{
+		VkMemoryPropertyFlags flags;
+		vmaGetMemoryTypeProperties(allocator, allocInfo.memoryType, &flags);
+		if ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
+			vmaInvalidateAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
+	}
 	void UnmapMemory() const
 	{
 		if (allocInfo.pMappedData != nullptr)

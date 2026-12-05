@@ -25,6 +25,27 @@
 #include "hires_rtt_vk.h"
 #include "hw/pvr/ta.h"
 #include "rend/transform_matrix.h"
+#include "rend/rtt_deferred.h"
+
+// VRAM bytes a texture lookup may read (a little more for mipmaps)
+static void textureVramRange(TSP tsp, TCW tcw, u32& address, u32& size)
+{
+	address = (tcw.TexAddr << 3) & VRAM_MASK;
+	u32 width = 8 << tsp.TexU;
+	const u32 height = 8 << tsp.TexV;
+	if (tcw.ScanOrder && tcw.StrideSel)
+		width = (TEXT_CONTROL & 31) * 32;
+	if (tcw.VQ_Comp)
+		size = 2048 + width * height / 4;
+	else if (tcw.PixelFmt == PixelPal4)
+		size = width * height / 2;
+	else if (tcw.PixelFmt == PixelPal8)
+		size = width * height;
+	else
+		size = width * height * 2;
+	if (tcw.MipMapped && !tcw.ScanOrder)
+		size += size / 3 + 8;
+}
 
 bool BaseVulkanRenderer::BaseInit(vk::RenderPass renderPass, int subpass)
 {
@@ -47,6 +68,9 @@ void BaseVulkanRenderer::Term()
 #endif
 	framebufferDrawer.reset();
 	quadPipeline.reset();
+	// Passes not in VRAM yet: written now, before their buffers go away
+	rttdefer::resolveAll();
+	rttdefer::collect(true);
 	textureCache.Clear();
 	hiresRttCache.term();
 	fogTexture = nullptr;
@@ -74,6 +98,13 @@ BaseTextureCacheData *BaseVulkanRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 			if (hires != nullptr)
 				return hires;
 		}
+	}
+	if (rttdefer::any())
+	{
+		// Read from VRAM: a pass still on its way there must be written first
+		u32 address, size;
+		textureVramRange(tsp, tcw, address, size);
+		rttdefer::resolve(address, size);
 	}
 	Texture* tf = textureCache.getTextureCacheData(tsp, tcw, area);
 

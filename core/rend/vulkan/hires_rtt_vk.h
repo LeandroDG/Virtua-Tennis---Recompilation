@@ -18,6 +18,7 @@
 */
 #pragma once
 #include "texture.h"
+#include "buffer.h"
 #include "rend/hires_rtt.h"
 
 #include <memory>
@@ -31,7 +32,22 @@ public:
 	// down with its mipmap chain and copies the native size to buffer for the VRAM write.
 	void downsample(vk::CommandBuffer commandBuffer, vk::Image colorImage, vk::Buffer buffer, u32 width, u32 height, int scale);
 	// Once the native copy is in VRAM: keeps the high-resolution image for texture lookups of this area
-	void store(const rend_context& ctx, u32 texAddress, u32 width, u32 height, int scale, FlightManager *flightManager);
+	void store(const rend_context& ctx, u32 texAddress, u32 width, u32 height, int scale, FlightManager *flightManager,
+			rttdefer::StatePtr deferred = nullptr);
+
+	// "Copy rendered textures to VRAM" without waiting for the GPU (rend/rtt_deferred.h), for both Vulkan drawers.
+	// recordReadback: in commandBuffer, after the render pass of ctx (colorImage in TransferSrcOptimal):
+	// records the copy of the pass at the native size to a host buffer (box-filtered when rendered bigger).
+	// deferVramCopy: once commandBuffer is submitted, registers the pass, written to VRAM when the GPU is done
+	// or when something needs that VRAM area, and keeps its image for texture lookups in the same format.
+	struct Readback
+	{
+		std::unique_ptr<BufferData> buffer;
+		u32 width = 0;		// size read back: a mip level, bigger than native when the scale isn't a power of two
+		u32 height = 0;
+	};
+	Readback recordReadback(vk::CommandBuffer commandBuffer, vk::Image colorImage, const rend_context& ctx);
+	void deferVramCopy(const rend_context& ctx, u32 texAddress, Readback readback, FlightManager *flightManager);
 	// Texture to sample instead of the VRAM copy, or nullptr. Copies are recorded in commandBuffer.
 	Texture *get(TSP tsp, TCW tcw, vk::CommandBuffer commandBuffer);
 

@@ -3024,3 +3024,15 @@ msgstr "Empieza cada juego con 40"
 
 msgid "First start of this game: the NAOMI BIOS (naomi.zip) is missing.\nIt is only needed once. Copy it to:\n%s"
 msgstr "Primer arranque de este juego: falta la BIOS de NAOMI (naomi.zip).\nSolo hace falta una vez. Cópiala en:\n%s"
+
+msgid "HD textures: on"
+msgstr "Texturas HD: activadas"
+
+msgid "HD textures: off"
+msgstr "Texturas HD: desactivadas"
+
+msgid "HD textures: not loaded"
+msgstr "Texturas HD: no cargadas"
+
+msgid "Turn on Load Custom Textures in Video settings"
+msgstr "Activa Cargar texturas personalizadas en Vídeo"

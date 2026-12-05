@@ -26,6 +26,8 @@
 #include "mouse.h"
 #include "hw/pvr/Renderer_if.h"
 #include "rend/CustomTexture.h"
+#include "oslib/oslib.h"
+#include "oslib/i18n.h"
 
 #include <algorithm>
 #include <mutex>
@@ -146,11 +148,16 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 				gui_takeScreenshot();
 			break;
 		case EMU_BTN_HDTEXTURES:
-			if (pressed && custom_texture.enabled())
+			if (!pressed)
+				break;
+			if (custom_texture.enabled())
 			{
 				custom_texture.toggleSuspended();
 				rend_resetTextureCache();
+				os_notify(custom_texture.isSuspended() ? i18n::T("HD textures: off") : i18n::T("HD textures: on"), 2000);
 			}
+			else
+				os_notify(i18n::T("HD textures: not loaded"), 3000, i18n::T("Turn on Load Custom Textures in Video settings"));
 			break;
 		case DC_AXIS_LT:
 			if (port >= 0)

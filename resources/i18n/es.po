@@ -3024,3 +3024,20 @@ msgstr "Empieza cada juego con 40"
 
 msgid "First start of this game: the NAOMI BIOS (naomi.zip) is missing.\nIt is only needed once. Copy it to:\n%s"
 msgstr "Primer arranque de este juego: falta la BIOS de NAOMI (naomi.zip).\nSolo hace falta una vez. Cópiala en:\n%s"
+
+#, c-format
+msgid "State saved to slot %d"
+msgstr "Estado guardado en la ranura %d"
+
+#, c-format
+msgid "State loaded from slot %d"
+msgstr "Estado cargado de la ranura %d"
+
+msgid "State loaded"
+msgstr "Estado cargado"
+
+msgid "Fast forward: on"
+msgstr "Avance rápido: activado"
+
+msgid "Fast forward: off"
+msgstr "Avance rápido: desactivado"

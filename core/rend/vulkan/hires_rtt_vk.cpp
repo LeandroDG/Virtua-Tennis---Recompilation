@@ -17,6 +17,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "hires_rtt_vk.h"
+#include "vulkan_context.h"
 
 HiresRttCache hiresRttCache;
 
@@ -27,6 +28,47 @@ static vk::ImageSubresourceLayers colorLayer(u32 level) {
 }
 
 namespace {
+
+// A pass read back to a host buffer, done when its fence is signaled
+class ReadbackSource : public rttdefer::Source
+{
+public:
+	ReadbackSource(HiresRttCache::Readback readback, vk::UniqueFence fence, u32 width, u32 height)
+		: readback(std::move(readback)), fence(std::move(fence)), width(width), height(height) {}
+
+	bool ready(bool wait) override
+	{
+		vk::Device device = VulkanContext::Instance()->GetDevice();
+		if (wait)
+		{
+			vk::Result res = device.waitForFences(*fence, true, UINT64_MAX);
+			if (res != vk::Result::eSuccess)
+				WARN_LOG(RENDERER, "RTT read-back: waitForFences failed %d", (int)res);
+			return true;
+		}
+		return device.getFenceStatus(*fence) == vk::Result::eSuccess;
+	}
+
+	void read(u8 *rgba) override
+	{
+		if (readback.width == width && readback.height == height)
+		{
+			readback.buffer->download(width * height * 4, rgba);
+		}
+		else
+		{
+			std::vector<u8> mip(readback.width * readback.height * 4);
+			readback.buffer->download(mip.size(), mip.data());
+			hiresRttResample(mip.data(), readback.width, readback.height, rgba, width, height);
+		}
+	}
+
+private:
+	HiresRttCache::Readback readback;
+	vk::UniqueFence fence;
+	u32 width;
+	u32 height;
+};
 
 // Gives an image back to the pool once the frames that use it are done
 class Recycler : public Deletable
@@ -121,11 +163,12 @@ void HiresRttCache::downsample(vk::CommandBuffer commandBuffer, vk::Image colorI
 			vk::BufferImageCopy(0, w, h, colorLayer(levels - 1), vk::Offset3D(), vk::Extent3D(w, h, 1)));
 }
 
-void HiresRttCache::store(const rend_context& ctx, u32 texAddress, u32 width, u32 height, int scale, FlightManager *flightManager)
+void HiresRttCache::store(const rend_context& ctx, u32 texAddress, u32 width, u32 height, int scale, FlightManager *flightManager,
+		rttdefer::StatePtr deferred)
 {
 	if (!pending)
 		return;
-	auto& e = registry.store(ctx, texAddress, width, height, scale);
+	auto& e = registry.store(ctx, texAddress, width, height, scale, std::move(deferred));
 	e.data = std::make_unique<Data>();
 	e.data->image = std::move(pending);
 	e.data->flightManager = flightManager;
@@ -163,4 +206,48 @@ Texture *HiresRttCache::get(TSP tsp, TCW tcw, vk::CommandBuffer commandBuffer)
 		view = std::move(tex);
 	}
 	return view.get();
+}
+
+HiresRttCache::Readback HiresRttCache::recordReadback(vk::CommandBuffer commandBuffer, vk::Image colorImage, const rend_context& ctx)
+{
+	const int scale = std::max(1, ctx.rttScale);
+	const u32 width = ctx.framebufferWidth;
+	const u32 height = ctx.framebufferHeight;
+	const u32 level = hiresRttMipLevel(scale);
+	Readback readback;
+	readback.width = width >> level;
+	readback.height = height >> level;
+	readback.buffer = std::make_unique<BufferData>(readback.width * readback.height * 4, vk::BufferUsageFlagBits::eTransferDst,
+			vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCached | vk::MemoryPropertyFlagBits::eHostCoherent);
+	pending.reset();
+	const u32 packmode = ctx.fb_W_CTRL.fb_packmode;
+	if (packmode == 1 || packmode == 2)
+	{
+		// Also keeps the image for texture lookups in the same format, so that they don't need the VRAM copy
+		downsample(commandBuffer, colorImage, *readback.buffer->buffer, width, height, scale);
+	}
+	else
+	{
+		// 1555 formats: the alpha bit comes from a constant or a threshold, only the VRAM copy has it (never upscaled)
+		commandBuffer.copyImageToBuffer(colorImage, vk::ImageLayout::eTransferSrcOptimal, *readback.buffer->buffer,
+				vk::BufferImageCopy(0, readback.width, readback.height, colorLayer(0), vk::Offset3D(), vk::Extent3D(readback.width, readback.height, 1)));
+	}
+	const vk::BufferMemoryBarrier toHost(vk::AccessFlagBits::eTransferWrite, vk::AccessFlagBits::eHostRead,
+			vk::QueueFamilyIgnored, vk::QueueFamilyIgnored, *readback.buffer->buffer, 0, vk::WholeSize);
+	commandBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, nullptr, toHost, nullptr);
+	return readback;
+}
+
+void HiresRttCache::deferVramCopy(const rend_context& ctx, u32 texAddress, Readback readback, FlightManager *flightManager)
+{
+	const int scale = std::max(1, ctx.rttScale);
+	const u32 width = ctx.framebufferWidth / scale;
+	const u32 height = ctx.framebufferHeight / scale;
+	// Signaled once everything submitted so far, the pass included, is done
+	VulkanContext *context = VulkanContext::Instance();
+	vk::UniqueFence fence = context->GetDevice().createFenceUnique(vk::FenceCreateInfo());
+	context->SubmitCommandBuffers({}, *fence);
+	rttdefer::StatePtr state = rttdefer::add(texAddress, width, height, ctx.fb_W_CTRL, ctx.fb_W_LINESTRIDE * 8, ctx.fbClip,
+			std::make_unique<ReadbackSource>(std::move(readback), std::move(fence), width, height));
+	store(ctx, texAddress, width, height, scale, flightManager, std::move(state));
 }

@@ -2,6 +2,7 @@
 #include "spg.h"
 #include "rend/texconv.h"
 #include "rend/transform_matrix.h"
+#include "rend/rtt_deferred.h"
 #include "cfg/option.h"
 #include "emulator.h"
 #include "serialize.h"
@@ -497,6 +498,7 @@ void rend_term_renderer()
 
 void rend_reset()
 {
+	rttdefer::drop();
 	FinishRender(DequeueRender());
 	render_called = false;
 	pend_rend = false;
@@ -612,6 +614,8 @@ int rend_end_render(int tag, int cycles, int jitter, void *arg)
 
 void rend_vblank()
 {
+	// Render-to-texture passes whose GPU work is done reach VRAM
+	rttdefer::poll();
 	if (config::EmulateFramebuffer
 			|| (!render_called && fb_dirty && FB_R_CTRL.fb_enable))
 	{
@@ -693,6 +697,8 @@ bool rend_is_enabled() {
 
 void rend_serialize(Serializer& ser)
 {
+	// VRAM is saved next: render-to-texture passes still on their way go in first
+	rttdefer::resolveAll();
 	ser << fb_w_cur;
 	ser << render_called;
 	ser << fb_dirty;
@@ -701,6 +707,7 @@ void rend_serialize(Serializer& ser)
 }
 void rend_deserialize(Deserializer& deser)
 {
+	rttdefer::drop();
 	deser >> fb_w_cur;
 	if (deser.version() >= Deserializer::V20)
 	{

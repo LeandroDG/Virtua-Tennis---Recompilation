@@ -14,6 +14,7 @@
 #include "hw/pvr/pvr_mem.h"
 #include "hw/pvr/pvr_regs.h"
 #include "hw/pvr/ta_ctx.h"
+#include "rtt_deferred.h"
 
 #include <xxhash.h>
 #include <algorithm>
@@ -101,6 +102,7 @@ public:
 		u64 vramHash = 0;		// what was written to VRAM
 		u32 checkedFrame = ~0u;
 		bool valid = false;
+		rttdefer::StatePtr deferred;	// VRAM copy not written yet (rtt_deferred.h)
 		std::unique_ptr<Data> data;
 	};
 
@@ -113,8 +115,8 @@ public:
 	}
 
 	// Registers the pass of ctx just written to VRAM at texAddress (native size width x height).
-	// The returned entry has no data: the caller sets it.
-	Entry& store(const rend_context& ctx, u32 texAddress, u32 width, u32 height, int scale)
+	// The returned entry has no data: the caller sets it. deferred: the VRAM copy is written later.
+	Entry& store(const rend_context& ctx, u32 texAddress, u32 width, u32 height, int scale, rttdefer::StatePtr deferred = nullptr)
 	{
 		const u32 stride = ctx.fb_W_LINESTRIDE * 4;	// in 16-bit pixels
 		auto it = std::find_if(entries.begin(), entries.end(), [texAddress](const Entry& e) { return e.address == texAddress; });
@@ -138,7 +140,8 @@ public:
 		e.width = width;
 		e.height = height;
 		e.scale = scale;
-		e.vramHash = hashVram(texAddress, width, height, stride);
+		e.deferred = std::move(deferred);
+		e.vramHash = e.deferred ? 0 : hashVram(texAddress, width, height, stride);
 		e.checkedFrame = FrameCount;
 		e.valid = true;
 		return e;
@@ -165,6 +168,18 @@ public:
 			const u32 viewH = (8u << tsp.TexV) * e.scale;
 			if (viewW > MaxViewSize || viewH > MaxViewSize || viewW * viewH > MaxViewPixels)
 				return nullptr;
+			if (e.deferred)
+			{
+				const rttdefer::State state = e.deferred->load();
+				if (state == rttdefer::State::Pending)
+					return e.data ? &e : nullptr;
+				// Now in VRAM: from here on the hash tells when the game overwrites it
+				e.valid = state == rttdefer::State::Written;
+				if (e.valid)
+					e.vramHash = hashVram(e.address, e.width, e.height, e.stride);
+				e.checkedFrame = FrameCount;
+				e.deferred.reset();
+			}
 			if (e.checkedFrame != FrameCount)
 			{
 				e.valid = hashVram(e.address, e.width, e.height, e.stride) == e.vramHash;

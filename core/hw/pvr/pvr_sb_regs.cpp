@@ -10,6 +10,7 @@
 #include "hw/sh4/modules/dmac.h"
 #include "hw/sh4/sh4_mem.h"
 #include "hw/sh4/sh4_mmr.h"
+#include "rend/rtt_deferred.h"
 
 static void RegWrite_SB_C2DST(u32 addr, u32 data)
 {
@@ -35,8 +36,12 @@ static void do_pvr_dma()
 	DEBUG_LOG(PVR, "PVR-DMA %x %s %x len %x", src, SB_PDDIR ? "<-" : "->", dst, len);
 
 	if (SB_PDDIR)
+	{
 		//PVR -> System
+		// Render-to-texture passes still on their way to VRAM go in first (rare: write them all)
+		rttdefer::resolveAll();
 		WriteMemBlock_nommu_dma(src, dst, len);
+	}
 	else
 		//System -> PVR
 		WriteMemBlock_nommu_dma(dst,src,len);

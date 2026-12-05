@@ -126,6 +126,8 @@ public:
 
 	static void load_system_mappings();
 	virtual bool find_mapping(int system = settings.platform.system);
+	// Bind newly added buttons in mappings saved before they existed
+	virtual void addDefaultBindings() {}
 	virtual void resetMappingToDefault(bool arcade, bool gamepad) {
 		input_mapper = getDefaultMapping();
 	}

@@ -3063,3 +3063,19 @@ msgstr "Texturas HD: no cargadas"
 
 msgid "Turn on Load Custom Textures in Video settings"
 msgstr "Activa Cargar texturas personalizadas en Vídeo"
+#, c-format
+msgid "State saved to slot %d"
+msgstr "Estado guardado en la ranura %d"
+
+#, c-format
+msgid "State loaded from slot %d"
+msgstr "Estado cargado de la ranura %d"
+
+msgid "State loaded"
+msgstr "Estado cargado"
+
+msgid "Fast forward: on"
+msgstr "Avance rápido: activado"
+
+msgid "Fast forward: off"
+msgstr "Avance rápido: desactivado"

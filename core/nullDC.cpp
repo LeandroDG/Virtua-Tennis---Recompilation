@@ -252,7 +252,10 @@ void dc_savestate(int index, const u8 *pngData, u32 pngSize)
 
 	free(data);
 	NOTICE_LOG(SAVESTATE, "Saved state to %s size %d", filename.c_str(), (int)ser.size());
-	os_notify(i18n::T("State saved"), 2000);
+	if (index >= 0)
+		os_notify(strprintf(i18n::T("State saved to slot %d"), index + 1).c_str(), 2000);
+	else
+		os_notify(i18n::T("State saved"), 2000);
 	return;
 
 fail:
@@ -366,6 +369,10 @@ void dc_loadstate(int index)
 		if (deser.size() != total_size)
 			// Note: this isn't true for RA savestates
 			WARN_LOG(SAVESTATE, "Savestate size %d but only %d bytes used", total_size, (int)deser.size());
+		if (index >= 0)
+			os_notify(strprintf(i18n::T("State loaded from slot %d"), index + 1).c_str(), 2000);
+		else if (index == -2)
+			os_notify(i18n::T("State loaded"), 2000);
 	} catch (const Deserializer::Exception& e) {
 		ERROR_LOG(SAVESTATE, "%s", e.what());
 		os_notify(i18n::T("Failed to load state"), 5000, e.what());

@@ -16,13 +16,17 @@
 // game's vertices, so lighting and textures are unchanged.
 //
 #include "ta_model_smooth.h"
+#include <cstdlib>
 #include "ta_ctx.h"
+#include "cfg/option.h"
 #include "hw/sh4/sh4_mem.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
+
+bool modelSmoothGpu;
 
 namespace
 {
@@ -930,6 +934,135 @@ u32 triBits(u32 draw, u32 stripIndex, u32 k, const ModelSmoothCache::Strip& s)
 	return bits;
 }
 
+// Seams between body parts, as drawn in this pass. The game puts the two parts' vertices of a seam
+// at the same screen point, but not to the last bit (each part goes through its own matrix): with
+// only the original corners that does not show, but the many points of a curved seam open pixel
+// cracks. So the seam vertices that nearly meet are merged into one (the first one registered), in
+// every triangle using them, and the part drawn second takes the very same edge points.
+constexpr int MaxGridSide = 16;
+struct SeamVertex
+{
+	float x, y, z;
+};
+std::unordered_map<u64, std::vector<SeamVertex>> seamVertices;	// by screen cell (1/4 pixel)
+struct EdgePoints
+{
+	u32 ends[6];
+	std::vector<std::array<float, 3>> points;	// from the end that sorts first
+};
+std::unordered_map<u64, EdgePoints> openEdgePoints;
+
+inline u64 seamCell(s32 cx, s32 cy) {
+	return (u64)(u32)cx << 32 | (u32)cy;
+}
+const SeamVertex *findSeamVertex(float x, float y, float z)
+{
+	const s32 cx = (s32)std::floor(x * 4.f), cy = (s32)std::floor(y * 4.f);
+	for (s32 dy = -1; dy <= 1; dy++)
+		for (s32 dx = -1; dx <= 1; dx++)
+		{
+			const auto it = seamVertices.find(seamCell(cx + dx, cy + dy));
+			if (it == seamVertices.end())
+				continue;
+			for (const SeamVertex& v : it->second)
+				if (std::fabs(v.x - x) < 0.05f && std::fabs(v.y - y) < 0.05f && std::fabs(v.z - z) <= 1e-3f * std::fabs(z))
+					return &v;
+		}
+	return nullptr;
+}
+void addSeamVertex(const Vertex& v)
+{
+	if (findSeamVertex(v.x, v.y, v.z) == nullptr)
+		seamVertices[seamCell((s32)std::floor(v.x * 4.f), (s32)std::floor(v.y * 4.f))].push_back({ v.x, v.y, v.z });
+}
+
+inline bool screenLess(const Vertex& a, const Vertex& b) {
+	return a.x != b.x ? a.x < b.x : a.y != b.y ? a.y < b.y : a.z < b.z;
+}
+
+// Grid corners: the game's own vertices, merged at seams. Open edges (bit e: corner e to e + 1):
+// straight ones along the screen line between the corners (exact: x, y and z = 1/w are linear on
+// screen), curved seams as the first part to draw them computed them.
+void sealEdges(Vertex *grid, int n, const Vertex& A, const Vertex& B, const Vertex& C, u32 open, u32 curved)
+{
+	const Vertex *cornerV[3] { &A, &B, &C };
+	const int cornerIdx[3] { gridIndex(n, 0, 0), gridIndex(n, 0, n), gridIndex(n, n, 0) };
+	for (int i = 0; i < 3; i++)
+	{
+		Vertex& o = grid[cornerIdx[i]];
+		const SeamVertex *sv = seamVertices.empty() ? nullptr : findSeamVertex(cornerV[i]->x, cornerV[i]->y, cornerV[i]->z);
+		o.x = sv ? sv->x : cornerV[i]->x;
+		o.y = sv ? sv->y : cornerV[i]->y;
+		o.z = sv ? sv->z : cornerV[i]->z;
+	}
+	if (open == 0)
+		return;
+	int idx[MaxGridSide + 1];
+	if (n > MaxGridSide)
+		return;
+	for (u32 e = 0; e < 3; e++)
+	{
+		if ((open & (1 << e)) == 0)
+			continue;
+		for (int k = 0; k <= n; k++)
+			idx[k] = e == 0 ? gridIndex(n, 0, k) : e == 1 ? gridIndex(n, k, n - k) : gridIndex(n, n - k, 0);
+		const bool fwd = !screenLess(grid[idx[n]], grid[idx[0]]);
+		const Vertex& a = grid[idx[fwd ? 0 : n]];
+		const Vertex& b = grid[idx[fwd ? n : 0]];
+		u32 ends[6];
+		memcpy(&ends[0], &a.x, 4); memcpy(&ends[1], &a.y, 4); memcpy(&ends[2], &a.z, 4);
+		memcpy(&ends[3], &b.x, 4); memcpy(&ends[4], &b.y, 4); memcpy(&ends[5], &b.z, 4);
+		u64 key = 0xcbf29ce484222325ull;
+		for (u32 v : ends)
+			key = (key ^ v) * 0x100000001b3ull;
+		const auto it = openEdgePoints.find(key);
+		if (it != openEdgePoints.end() && memcmp(it->second.ends, ends, sizeof(ends)) == 0
+				&& it->second.points.size() == (size_t)n + 1)
+		{
+			for (int k = 1; k < n; k++)
+			{
+				const auto& q = it->second.points[fwd ? k : n - k];
+				grid[idx[k]].x = q[0]; grid[idx[k]].y = q[1]; grid[idx[k]].z = q[2];
+			}
+			continue;
+		}
+		const float ax = a.x, ay = a.y, az = a.z, bx = b.x, by = b.y, bz = b.z;
+		EdgePoints& stored = openEdgePoints[key];
+		memcpy(stored.ends, ends, sizeof(ends));
+		stored.points.resize(n + 1);
+		for (int kc = 0; kc <= n; kc++)
+		{
+			Vertex& o = grid[idx[fwd ? kc : n - kc]];
+			if ((curved & (1 << e)) == 0 && kc > 0 && kc < n)
+			{
+				const float t = (float)kc / n;
+				o.x = ax + (bx - ax) * t;
+				o.y = ay + (by - ay) * t;
+				o.z = az + (bz - az) * t;
+			}
+			stored.points[kc] = { o.x, o.y, o.z };
+		}
+	}
+}
+
+// GPU path (smooth_gpu.cpp): open edges already given to a triangle in this pass, by their two end
+// points (as in sealEdges): the later triangles copy its points (GPU vertex numbers, canonical order)
+struct GpuEdge
+{
+	u32 ends[6];
+	int n;
+	u32 verts[MaxGridSide + 1];
+};
+std::unordered_map<u64, GpuEdge> gpuEdges;
+
+inline bool screenLess3(const float *a, const float *b) {
+	return a[0] != b[0] ? a[0] < b[0] : a[1] != b[1] ? a[1] < b[1] : a[2] < b[2];
+}
+// grid point k of open edge e (corner e to corner e + 1), as in sealEdges
+inline int edgeGridIndex(int n, u32 e, int k) {
+	return e == 0 ? gridIndex(n, 0, k) : e == 1 ? gridIndex(n, k, n - k) : gridIndex(n, n - k, 0);
+}
+
 struct Match
 {
 	std::vector<PolyParam> *polys;
@@ -969,6 +1102,14 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 	// neighbours will be replaced (they may be in another list)
 	static std::vector<Match> matches;
 	matches.clear();
+	openEdgePoints.clear();
+	seamVertices.clear();
+	gpuEdges.clear();
+	// (VT_SMOOTH_CPU=1: always on the CPU, for comparisons)
+	static const bool forceCpu = getenv("VT_SMOOTH_CPU") != nullptr && atoi(getenv("VT_SMOOTH_CPU")) != 0;
+	const bool gpu = modelSmoothGpu && !forceCpu && config::RendererType == RenderType::Vulkan;
+	static std::vector<int> drawMatrix;
+	drawMatrix.assign(draws.size(), -1);
 	for (int l = 0; l < listCount; l++)
 	{
 		std::vector<PolyParam>& polys = *lists[l];
@@ -1026,6 +1167,28 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		}
 	}
 
+	// the end points of the open edges (seams) first: merged before any triangle uses them
+	for (const Match& match : matches)
+	{
+		const ModelSmoothCache::Strip& s = draws[match.draw].model->strips[match.strip];
+		if (s.decal)
+			continue;
+		const PolyParam& pp = (*match.polys)[match.index];
+		for (u32 k = 0; k + 2 < s.count; k++)
+		{
+			if (s.triGrid[k] < 0 || s.triOpen[k] == 0)
+				continue;
+			u32 ix[3];
+			triCorners(k, ix[0], ix[1], ix[2]);
+			for (u32 e = 0; e < 3; e++)
+				if (s.triOpen[k] & (1 << e))
+				{
+					addSeamVertex(ctx.verts[pp.first + ix[e]]);
+					addSeamVertex(ctx.verts[pp.first + ix[(e + 1) % 3]]);
+				}
+		}
+	}
+
 	// Phase 2: replace them
 	std::vector<Vertex> grid, out;
 	std::vector<float> triGrid, decalGrid;
@@ -1036,6 +1199,175 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 		const ModelSmoothCache::Strip& s = model.strips[match.strip];
 		const float *m = draws[match.draw].m;
 		const int n = model.level;
+		// On the GPU (opaque and punch-through curved strips): a record per triangle, the vertices are
+		// written by smooth_gpu.cpp's compute shader with the same arithmetic as below
+		if (gpu && match.polys != &ctx.global_param_tr && !s.decal && !match.flatShaded && n <= MaxGridSide)
+		{
+			rend_context::SmoothGpuFrame& G = ctx.smoothGpu;
+			if (drawMatrix[match.draw] < 0)
+			{
+				drawMatrix[match.draw] = (int)(G.matrices.size() / 16);
+				G.matrices.insert(G.matrices.end(), m, m + 16);
+			}
+			const u32 gridSize = (n + 1) * (n + 2) / 2;
+			const u32 vertBase = G.vertCount;
+			const u32 firstTri = (u32)(G.tris.size() / rend_context::SmoothGpuFrame::TriWords);
+			u32 triCount = 0;
+			// the nearest vertex (the largest 1/w), as the CPU path's fZ_max update below sees its output:
+			// the merged corners, the curve's own points, not the straight open edges (between their
+			// corners), and the original corners for a triangle behind the camera
+			s32 nearestBits = 0;
+			auto considerZ = [&](float z) {
+				s32 zi;
+				memcpy(&zi, &z, 4);
+				if (zi < 0x49800000)
+					nearestBits = std::max(nearestBits, zi);
+			};
+			for (u32 k = 0; k + 2 < s.count; k++)
+			{
+				if (s.triGrid[k] < 0)
+					continue;
+				const u32 bits = triBits(match.draw, match.strip, k, s);
+				const u32 gridAt = (u32)G.data.size();
+				G.data.resize(gridAt + gridSize * 3 + 9);
+				float *g = &G.data[gridAt];
+				if (bits != s.triSmooth[k])
+					evalTriangle(corners(s.corners, k), corners(s.normals, k), bits, n, g);
+				else
+					memcpy(g, &s.grid[s.triGrid[k]], gridSize * 3 * sizeof(float));
+				const Tri3 N = corners(s.normals, k);
+				for (int i = 0; i < 3; i++)
+				{
+					g[gridSize * 3 + i * 3] = N[i].x;
+					g[gridSize * 3 + i * 3 + 1] = N[i].y;
+					g[gridSize * 3 + i * 3 + 2] = N[i].z;
+				}
+				// each point's 1/w (for fZ_max, once the edges are known below)
+				float zs[(MaxGridSide + 1) * (MaxGridSide + 2) / 2];
+				bool triOk = true;
+				for (u32 i = 0; i < gridSize; i++)
+				{
+					const float w = m[0] * g[i * 3] + m[4] * g[i * 3 + 1] + m[8] * g[i * 3 + 2] + m[12];
+					if (!(w > 1e-4f))
+					{
+						triOk = false;
+						break;
+					}
+					zs[i] = 1.f / w;
+				}
+				u32 i0, i1, i2;
+				triCorners(k, i0, i1, i2);
+				const u32 vi[3] { pp.first + i0, pp.first + i1, pp.first + i2 };
+				// the corners: the game's vertices, merged at seams (sealEdges)
+				float cp[3][3];
+				for (int i = 0; i < 3; i++)
+				{
+					const Vertex& cv = ctx.verts[vi[i]];
+					const SeamVertex *sv = seamVertices.empty() ? nullptr : findSeamVertex(cv.x, cv.y, cv.z);
+					cp[i][0] = sv ? sv->x : cv.x;
+					cp[i][1] = sv ? sv->y : cv.y;
+					cp[i][2] = sv ? sv->z : cv.z;
+				}
+				const u32 out = G.vertCount;
+				G.vertCount += gridSize;
+				// open edges: the first triangle to draw one computes its points (straight: along the
+				// screen line between the corners, flag bit e; curved: its own), the others copy them
+				u32 flags = 0;
+				const u32 open = s.triOpen[k];
+				u8 edgeCopied = 0;	// (bit e: its points copied from an earlier triangle)
+				for (u32 e = 0; e < 3; e++)
+				{
+					if ((open & (1 << e)) == 0)
+						continue;
+					const float *p0 = cp[e], *pn = cp[(e + 1) % 3];
+					const bool fwd = !screenLess3(pn, p0);
+					const float *a = fwd ? p0 : pn, *b = fwd ? pn : p0;
+					u32 ends[6];
+					memcpy(&ends[0], a, 12);
+					memcpy(&ends[3], b, 12);
+					u64 key = 0xcbf29ce484222325ull;
+					for (u32 v : ends)
+						key = (key ^ v) * 0x100000001b3ull;
+					auto vertAt = [&](int kc) { return out + edgeGridIndex(n, e, fwd ? kc : n - kc); };
+					const auto it = gpuEdges.find(key);
+					if (it != gpuEdges.end() && memcmp(it->second.ends, ends, sizeof(ends)) == 0 && it->second.n == n)
+					{
+						for (int kc = 1; kc < n; kc++)
+						{
+							G.copies.push_back(vertAt(kc));
+							G.copies.push_back(it->second.verts[kc]);
+						}
+						edgeCopied |= 1 << e;
+						continue;
+					}
+					GpuEdge& stored = gpuEdges[key];
+					memcpy(stored.ends, ends, sizeof(ends));
+					stored.n = n;
+					for (int kc = 0; kc <= n; kc++)
+						stored.verts[kc] = vertAt(kc);
+					if ((bits & (1 << e)) == 0)
+						flags |= 1 << e;
+				}
+				// fZ_max as the CPU path's output: the merged corners, the copied edges' points (counted
+				// with their first triangle), the straight edges along the screen line, the curve's own
+				// points; the original corners behind the camera
+				if (triOk)
+				{
+					u8 own[(MaxGridSide + 1) * (MaxGridSide + 2) / 2];
+					memset(own, 1, gridSize);
+					own[gridIndex(n, 0, 0)] = own[gridIndex(n, 0, n)] = own[gridIndex(n, n, 0)] = 0;
+					for (int i = 0; i < 3; i++)
+						considerZ(cp[i][2]);
+					for (u32 e = 0; e < 3; e++)
+					{
+						const bool copied = (edgeCopied & (1 << e)) != 0;
+						const bool straight = (flags & (1 << e)) != 0;
+						if (!copied && !straight)
+							continue;
+						const float *p0 = cp[e], *pn = cp[(e + 1) % 3];
+						const bool fwd = !screenLess3(pn, p0);
+						const float az = fwd ? p0[2] : pn[2], bz = fwd ? pn[2] : p0[2];
+						for (int kc = 0; kc <= n; kc++)
+						{
+							own[edgeGridIndex(n, e, kc)] = 0;
+							if (straight && kc > 0 && kc < n)
+								considerZ(az + (bz - az) * ((float)kc / n));
+						}
+					}
+					for (u32 i = 0; i < gridSize; i++)
+						if (own[i])
+							considerZ(zs[i]);
+				}
+				else
+					for (int i = 0; i < 3; i++)
+						considerZ(ctx.verts[vi[i]].z);
+				const size_t r = G.tris.size();
+				G.tris.resize(r + rend_context::SmoothGpuFrame::TriWords);
+				u32 *t = &G.tris[r];
+				t[0] = gridAt;
+				t[1] = gridAt + gridSize * 3;
+				t[2] = vi[0];
+				t[3] = vi[1];
+				t[4] = vi[2];
+				t[5] = out;
+				t[6] = (u32)drawMatrix[match.draw] << 4 | (u32)n;
+				t[7] = flags | (triOk ? 0u : 8u);	// (bit 3: behind the camera, ta_util.cpp's index takes its corners)
+				memcpy(&t[8], cp, sizeof(cp));
+				triCount++;
+			}
+			if (triCount == 0)
+				continue;
+			// the curved surface may come nearer than the original vertices (see update_fz in ta_vtx.cpp)
+			s32 zmax;
+			memcpy(&zmax, &ctx.fZ_max, 4);
+			if (zmax < nearestBits)
+				memcpy(&ctx.fZ_max, &nearestBits, 4);
+			pp.first = vertBase;
+			pp.count = triCount * gridSize;
+			G.polys.push_back({ vertBase, triCount, (u32)n, firstTri });
+			pp.smoothGpu = (u32)G.polys.size();
+			continue;
+		}
 		// a decal follows the surface under it, as that surface is drawn this time: curved where its
 		// strip is replaced (with this frame's curved seams), flat where it is left alone
 		if (s.decal)
@@ -1068,9 +1400,9 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 			if (s.triGrid[k] < 0)
 				continue;
 			const float *g = s.decal ? &decalGrid[s.triGrid[k]] : &s.grid[s.triGrid[k]];
+			const u32 bits = s.decal ? 0 : triBits(match.draw, match.strip, k, s);
 			if (!s.decal)
 			{
-				const u32 bits = triBits(match.draw, match.strip, k, s);
 				if (bits != s.triSmooth[k])
 				{
 					// a neighbour left alone, or a curved seam: this triangle's own curve
@@ -1105,7 +1437,10 @@ void modelSmoothApply(rend_context& ctx, const std::vector<ModelSmoothDraw>& dra
 				o.z = p.z;
 			});
 			if (ok)
+			{
+				sealEdges(grid.data(), n, A, B, C, s.decal ? 0 : s.triOpen[k], bits);
 				emitGrid(out, grid.data(), n);
+			}
 			else
 			{
 				// behind the camera: the original triangle

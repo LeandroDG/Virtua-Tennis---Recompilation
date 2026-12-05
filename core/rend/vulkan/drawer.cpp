@@ -22,6 +22,7 @@
 #include "hires_rtt_vk.h"
 #include "hw/pvr/pvr_mem.h"
 #include "rend/sorter.h"
+#include "hw/pvr/ta_model_smooth.h"
 
 TileClipping BaseDrawer::SetTileClip(vk::CommandBuffer cmdBuffer, u32 val, vk::Rect2D& clipRect)
 {
@@ -299,10 +300,39 @@ void Drawer::UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const 
 
 	// Vertex
 	packer.add(rendContext->verts.data(), rendContext->verts.size() * sizeof(decltype(*rendContext->verts.data())));
+	// Smooth Characters on the GPU (smooth_gpu.h): room for its vertices right after the game's, which
+	// the index refers to from verts.size() on
+	rend_context::SmoothGpuFrame& sg = rendContext->smoothGpu;
+	const bool smoothOnGpu = sg.vertCount != 0 && !sg.tris.empty();
+	VulkanSmoothGpu::Inputs smoothIn {};
+	if (smoothOnGpu)
+	{
+		const vk::DeviceSize at = packer.add(nullptr, sg.vertCount * sizeof(Vertex));
+		verify(at == rendContext->verts.size() * sizeof(Vertex));
+		smoothIn.outBase = (u32)rendContext->verts.size();
+		smoothIn.vertBytes = (rendContext->verts.size() + sg.vertCount) * sizeof(Vertex);
+		if (!sg.patched)
+		{
+			for (const rend_context::SmoothGpuFrame::Range& r : sg.idxRanges)
+				for (u32 i = r.first; i < r.end; i++)
+					if (rendContext->idx[i] != ~0u)
+						rendContext->idx[i] += smoothIn.outBase;
+			sg.patched = true;
+		}
+	}
 	// Modifier Volumes
 	offsets.modVolOffset = packer.add(rendContext->modtrig.data(), rendContext->modtrig.size() * sizeof(decltype(*rendContext->modtrig.data())));
 	// Index
 	offsets.indexOffset = packer.add(rendContext->idx.data(), rendContext->idx.size() * sizeof(decltype(*rendContext->idx.data())));
+	static const u32 noCopies = 0;
+	if (smoothOnGpu)
+	{
+		smoothIn.tris = packer.addStorage(sg.tris.data(), sg.tris.size() * sizeof(u32));
+		smoothIn.data = packer.addStorage(sg.data.data(), sg.data.size() * sizeof(float));
+		smoothIn.matrices = packer.addStorage(sg.matrices.data(), sg.matrices.size() * sizeof(float));
+		smoothIn.copies = sg.copies.empty() ? packer.addStorage(&noCopies, sizeof(noCopies))
+				: packer.addStorage(sg.copies.data(), sg.copies.size() * sizeof(u32));
+	}
 	// Uniform buffers
 	offsets.vertexUniformOffset = packer.addUniform(&vertexUniforms, sizeof(vertexUniforms));
 	offsets.fragmentUniformOffset = packer.addUniform(&fragmentUniforms, sizeof(fragmentUniforms));
@@ -317,6 +347,15 @@ void Drawer::UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const 
 	BufferData *buffer = GetMainBuffer(packer.size());
 	packer.upload(*buffer);
 	curMainBuffer = buffer->buffer.get();
+	if (smoothOnGpu)
+	{
+		// a command buffer submitted before the drawing's (submitLast = false)
+		vk::CommandBuffer cb = commandPool->Allocate(false);
+		cb.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		if (!smoothGpu.record(cb, curMainBuffer, sg, smoothIn))
+			modelSmoothGpu = false;	// (no pipeline: the CPU path from the next frame on)
+		cb.end();
+	}
 }
 
 bool Drawer::Draw(const Texture *fogTexture, const Texture *paletteTexture)

@@ -17,6 +17,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "ta_ctx.h"
+#include "ta_model_smooth.h"
 #include "pvr_mem.h"
 #include <algorithm>
 #include <glm/glm.hpp>
@@ -323,7 +324,8 @@ void fix_texture_bleeding(const std::vector<PolyParam>& polys, int first, int en
 	auto pp_end = polys.begin() + end;
 	for (auto pp = polys.begin() + first; pp != pp_end; ++pp)
 	{
-		if (!pp->pcw.Texture || pp->count < 3 || pp->isNaomi2())
+		// (curved by the GPU: its vertices aren't in ctx.verts)
+		if (!pp->pcw.Texture || pp->count < 3 || pp->isNaomi2() || pp->smoothGpu != 0)
 			continue;
 		// Find polygons that are facing the camera (constant z)
 		// and only use 0 and 1 for U and V (some tolerance around 1 for SA2)
@@ -388,6 +390,69 @@ void makePrimRestartIndex(std::vector<PolyParam>& polys, int first, int end, boo
 		{
 			last_poly = poly;
 			first_index = ctx.idx.size();
+		}
+		if (poly->smoothGpu != 0)
+		{
+			// Curved by the GPU (ta_model_smooth.cpp): the strip the CPU path builds (emitGrid: rows joined
+			// by degenerate triangles; the original triangle where it's behind the camera), as GPU vertex
+			// numbers: the same triangles in the same order, for the ray tracer too. The drawer adds
+			// verts.size() (SmoothGpuFrame::idxRanges)
+			const rend_context::SmoothGpuFrame::Poly& gp = ctx.smoothGpu.polys[poly->smoothGpu - 1];
+			const u32 start = (u32)ctx.idx.size();
+			const int n = (int)gp.n;
+			const u32 gridSize = (n + 1) * (n + 2) / 2;
+			u32 stripSize = 0, last = 0;
+			auto push = [&](u32 v) {
+				if (dupe_next_vtx)
+				{
+					ctx.idx.push_back(v);
+					dupe_next_vtx = false;
+				}
+				ctx.idx.push_back(v);
+				stripSize++;
+				last = v;
+			};
+			for (u32 t = 0; t < gp.triCount; t++)
+			{
+				const u32 base = gp.vertBase + t * gridSize;
+				const bool behind = (ctx.smoothGpu.tris[(gp.firstTri + t) * rend_context::SmoothGpuFrame::TriWords + 7] & 8) != 0;
+				const int nn = behind ? 1 : n;
+				auto at = [&](int r, int k) {
+					if (behind)
+						// the corners of the grid
+						return base + (r == 1 ? gridIndex(n, n, 0) : k == 1 ? gridIndex(n, 0, n) : gridIndex(n, 0, 0));
+					return base + gridIndex(n, r, k);
+				};
+				for (int r = 0; r < nn; r++)
+				{
+					if (stripSize != 0)
+					{
+						push(last);
+						push(at(r, 0));
+						if (stripSize & 1)
+							push(at(r, 0));
+					}
+					push(at(r, 0));
+					push(at(r, 0));
+					for (int k = 0; k < nn - r; k++)
+					{
+						push(at(r + 1, k));
+						push(at(r, k + 1));
+					}
+				}
+			}
+			ctx.smoothGpu.idxRanges.push_back({ start, (u32)ctx.idx.size() });
+			if (last_poly == poly)
+			{
+				poly->first = first_index;
+				poly->count = ctx.idx.size() - first_index;
+			}
+			else
+			{
+				last_poly->count = ctx.idx.size() - last_poly->first;
+				poly->count = 0;
+			}
+			continue;
 		}
 		int last_good_vtx = -1;
 		for (u32 i = 0; i < poly->count; i++)

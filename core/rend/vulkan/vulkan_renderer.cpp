@@ -18,6 +18,7 @@
     You should have received a copy of the GNU General Public License
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
+#include "hw/pvr/ta_model_smooth.h"
 #include "vulkan.h"
 #include "vulkan_renderer.h"
 #include "drawer.h"
@@ -269,6 +270,8 @@ public:
 			screenDrawer.SetCommandPool(&texCommandPool);
 			BaseInit(screenDrawer.GetRenderPass());
 			emulateFramebuffer = config::EmulateFramebuffer;
+			// Smooth Characters: the curved triangles' vertices by the drawers' compute shader
+			modelSmoothGpu = true;
 
 			return true;
 		} catch (const vk::SystemError& e) {
@@ -281,6 +284,7 @@ public:
 	{
 		try {
 			DEBUG_LOG(RENDERER, "VulkanRenderer::Term");
+			modelSmoothGpu = false;
 			GetContext()->WaitIdle();
 			texCommandPool.Term(); // make sure all in-flight buffers are returned
 			screenDrawer.Term();

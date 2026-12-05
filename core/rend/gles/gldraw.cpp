@@ -768,8 +768,16 @@ bool OpenGLRenderer::renderLastFrame()
 	int dy = 0;
 	glcache.Disable(GL_SCISSOR_TEST);
 	getWindowboxDimensions(settings.display.width, settings.display.height, gl.ofbo.aspectRatio, dx, dy, config::Rotate90);
+#ifdef VNBA_PRODUCT
+	// Supersampling: the frame is larger than the picture on screen, average each pixel's area
+	const float ratioX = (float)framebuffer->getWidth() / (settings.display.width - dx * 2);
+	const float ratioY = (float)framebuffer->getHeight() / (settings.display.height - dy * 2);
+	const bool downsample = !config::Rotate90 && (ratioX > 1.05f || ratioY > 1.05f);
+#else
+	const bool downsample = false;
+#endif
 
-	if (gl.bogusBlitFramebuffer || config::Rotate90 || config::Fxaa)
+	if (gl.bogusBlitFramebuffer || config::Rotate90 || config::Fxaa || downsample)
 	{
 		glViewport(dx, dy, settings.display.width - dx * 2, settings.display.height - dy * 2);
 		glBindFramebuffer(GL_FRAMEBUFFER, gl.ofbo.origFbo);
@@ -793,6 +801,17 @@ bool OpenGLRenderer::renderLastFrame()
 			vertices = sverts;
 		}
 		glcache.Disable(GL_BLEND);
+#ifdef VNBA_PRODUCT
+		if (downsample)
+		{
+			glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			const float params[4] { 1.f / framebuffer->getWidth(), 1.f / framebuffer->getHeight(),
+				std::max(ratioX, 1.f), std::max(ratioY, 1.f) };
+			gl.quadDrawer->draw(framebuffer->getTexture(), false, true, vertices, params, false, true);
+		}
+		else
+#endif
 		if (config::Fxaa)
 		{
 			glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);

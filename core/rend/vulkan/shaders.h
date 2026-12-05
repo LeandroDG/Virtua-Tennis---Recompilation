@@ -132,6 +132,12 @@ public:
 			return *quadVertexShader;
 		}
 	}
+	vk::ShaderModule GetQuadDownsampleFragmentShader()
+	{
+		if (!quadDownsampleFragmentShader)
+			quadDownsampleFragmentShader = compileQuadDownsampleFragmentShader();
+		return *quadDownsampleFragmentShader;
+	}
 	vk::ShaderModule GetQuadFragmentShader(bool ignoreTexAlpha)
 	{
 		if (ignoreTexAlpha)
@@ -178,6 +184,7 @@ private:
 	vk::UniqueShaderModule compileModVolFragmentShader(bool divPosZ);
 	vk::UniqueShaderModule compileQuadVertexShader(bool rotate);
 	vk::UniqueShaderModule compileQuadFragmentShader(bool ignoreTexAlpha);
+	vk::UniqueShaderModule compileQuadDownsampleFragmentShader();
 
 	std::map<u32, vk::UniqueShaderModule> vertexShaders;
 	std::map<u32, vk::UniqueShaderModule> fragmentShaders;
@@ -187,4 +194,5 @@ private:
 	vk::UniqueShaderModule quadRotateVertexShader;
 	vk::UniqueShaderModule quadFragmentShader;
 	vk::UniqueShaderModule quadNoAlphaFragmentShader;
+	vk::UniqueShaderModule quadDownsampleFragmentShader;
 };

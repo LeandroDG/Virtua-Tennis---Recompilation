@@ -26,7 +26,8 @@ public:
 	~GlQuadDrawer();
 
 	// coords is an optional array of 20 floats (4 vertices with x,y,z,u,v each)
-	void draw(GLuint texId, bool rotate = false, bool swapY = false, const float *coords = nullptr, const float *color = nullptr, bool fxaa = false);
+	void draw(GLuint texId, bool rotate = false, bool swapY = false, const float *coords = nullptr, const float *color = nullptr, bool fxaa = false,
+			bool downsample = false);
 
 private:
 	class VertexArray final : public GlVertexArray
@@ -52,6 +53,8 @@ private:
 	GLint rot90TintUniform;
 	GLuint fxaaShader[2] {};
 	GLint fxaaTintUniform[2] {};
+	GLuint downsampleShader = 0;
+	GLint downsampleTintUniform = -1;
 	VertexArray quadVertexArray;
 	VertexArray quadVertexArraySwapY;
 	std::unique_ptr<GlBuffer> quadBuffer;

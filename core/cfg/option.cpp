@@ -19,6 +19,10 @@
 #include "option.h"
 #include "network/net_handshake.h"
 #include "debug/gdb_server.h"
+#ifdef VNBA_PRODUCT
+#include "types.h"
+#include <algorithm>
+#endif
 
 namespace config {
 
@@ -113,7 +117,9 @@ Option<int> SkipFrame("ta.skip");
 Option<int> MaxThreads("pvr.MaxThreads", 3);
 Option<int> AutoSkipFrame("pvr.AutoSkipFrame", 0);
 #ifdef VNBA_PRODUCT
-Option<int> RenderResolution("rend.Resolution", 960);
+Option<int> RenderResolution("rend.Resolution", DefaultRenderResolution);
+Option<int> OutputHeight("rend.OutputHeight", 0);
+Option<int> Supersampling("rend.Supersampling", 0);
 #else
 Option<int> RenderResolution("rend.Resolution", 480);
 #endif
@@ -267,5 +273,99 @@ Option<bool> AchievementsHardcoreMode("HardcoreMode", false, "achievements");
 OptionString AchievementsUserName("UserName", "", "achievements");
 OptionString AchievementsToken("Token", "", "achievements");
 OptionString AchievementsHostUrl("HostUrl", "", "achievements");
+
+#ifdef VNBA_PRODUCT
+// Aspect ratio of the game picture on screen, as getOutputFramebufferAspectRatio() computes it.
+// In-game the native 16:9 mode turns Widescreen off and stretches the 4:3 frame instead (see
+// aot_boot.cpp), so both cases are covered.
+float displayAspect()
+{
+	float aspect = 4.f / 3.f;
+	if (Rotate90)
+		aspect = 3.f / 4.f;
+	else if (Widescreen && !EmulateFramebuffer)
+		aspect = SuperWidescreen && settings.display.height > 0 ? (float)settings.display.width / settings.display.height : 16.f / 9.f;
+	aspect *= ScreenStretching / 100.f;
+	// 4:3 stretched by 133% is meant as 16:9
+	return std::abs(aspect - 16.f / 9.f) < 0.01f ? 16.f / 9.f : aspect;
+}
+
+// Width of the rendered frame, as getScaledFramebufferSize() computes it: with the native 16:9 mode
+// the game renders an anamorphic 4:3 frame; the Flycast widescreen hack renders a wider one
+int internalWidth(int height)
+{
+	float w = height * 4.f / 3.f;
+	if (Widescreen && !Rotate90)
+		w *= SuperWidescreen && settings.display.height > 0 ? (float)settings.display.width / settings.display.height * 3.f / 4.f : 4.f / 3.f;
+	return Rotate90 ? (int)std::round(w) : (int)std::round(w / 2.f) * 2;
+}
+
+// Height of the game picture inside the window/screen
+int windowPictureHeight()
+{
+	int w = settings.display.width;
+	int h = settings.display.height;
+	if (w <= 0 || h <= 0)
+		return 0;
+	// pillar/letterbox: a window narrower than the picture shows it at a smaller height
+	return std::min(h, (int)std::round(w / displayAspect()));
+}
+
+int outputPictureHeight() {
+	return OutputHeight > 0 ? (int)OutputHeight : windowPictureHeight();
+}
+
+int supersampledHeight(int outputHeight, int factor, bool *clamped)
+{
+	// Largest 2D texture guaranteed by D3D11 and in practice by GL/Vulkan desktop GPUs; the frame
+	// width is the limit (at least 4:3, wider with the widescreen hack)
+	constexpr int MaxTextureSize = 16384;
+	const int maxHeight = std::max(240, (int)(MaxTextureSize * (float)outputHeight / std::max(1, internalWidth(outputHeight))));
+	// (not rounded to even: at 1x the frame must match the picture height exactly)
+	int h = (int)std::lround(outputHeight * factor / 100.0);
+	if (clamped != nullptr)
+		*clamped = h > maxHeight;
+	return std::clamp(h, 240, maxHeight);
+}
+
+static int nearestFactor(float percent)
+{
+	int best = SupersamplingFactors[0];
+	for (int f : SupersamplingFactors)
+		if (std::abs(f - percent) < std::abs(best - percent))
+			best = f;
+	return best;
+}
+
+void applySupersampling()
+{
+	const int outHeight = outputPictureHeight();
+	if (outHeight <= 0 || RenderResolution.isReadOnly())
+		return;
+	if (IntegerScale)
+		// an integer multiple can't fit a supersampled frame: runtime only, the saved value is kept
+		IntegerScale.override(false);
+	if (Supersampling == 0)
+	{
+		// Not set yet. A config saved before this option existed keeps the factor closest to its
+		// old resolution; a new one (default resolution) starts at 1x.
+		if (RenderResolution == DefaultRenderResolution)
+		{
+			Supersampling = 100;
+			return applySupersampling();
+		}
+		// (capped at 2x: the old resolution was absolute, a factor follows the window, so 3x
+		// could become a much larger frame once the window grows or goes full screen)
+		Supersampling = std::min(200, nearestFactor((float)RenderResolution / outHeight * 100.f));
+	}
+	else if (std::find(std::begin(SupersamplingFactors), std::end(SupersamplingFactors), (int)Supersampling)
+			== std::end(SupersamplingFactors))
+		// a factor that is no longer offered (4x was removed): use the closest one
+		Supersampling = nearestFactor((float)Supersampling);
+	const int h = supersampledHeight(outHeight, Supersampling);
+	if (h != RenderResolution)
+		RenderResolution = h;
+}
+#endif
 
 } // namespace config

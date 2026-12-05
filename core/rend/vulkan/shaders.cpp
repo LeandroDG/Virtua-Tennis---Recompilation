@@ -392,6 +392,36 @@ void main()
 }
 )";
 
+// Supersampling: averages the whole area of the frame each screen pixel covers (box filter).
+// pushConstants.color.xy = 1 / source size, .zw = source texels per screen pixel
+static const char QuadDownsampleFragmentShaderSource[] = R"(
+layout (set = 0, binding = 0) uniform sampler2D tex;
+
+layout (push_constant) uniform pushBlock
+{
+	vec4 color;
+} pushConstants;
+
+layout (location = 0) in vec2 inUV;
+layout (location = 0) out vec4 FragColor;
+
+void main()
+{
+	vec2 px = pushConstants.color.xy;
+	vec2 ratio = pushConstants.color.zw;
+	// one tap per source texel along each axis: with integer ratios every tap lands on a texel centre
+	ivec2 taps = clamp(ivec2(ceil(ratio - 0.01)), ivec2(1), ivec2(8));
+	vec3 sum = vec3(0.0);
+	for (int y = 0; y < taps.y; y++)
+		for (int x = 0; x < taps.x; x++)
+		{
+			vec2 offset = ((vec2(x, y) + 0.5) / vec2(taps) - 0.5) * ratio;
+			sum += textureLod(tex, inUV + offset * px, 0.0).rgb;
+		}
+	FragColor = vec4(sum / float(taps.x * taps.y), 1.0);
+}
+)";
+
 extern const char N2LightShaderSource[] = R"(
 
 layout (std140, set = 1, binding = 2) uniform N2VertexShaderUniforms
@@ -788,6 +818,13 @@ vk::UniqueShaderModule ShaderManager::compileQuadVertexShader(bool rotate)
 	src.addConstant("ROTATE", (int)rotate)
 			.addSource(QuadVertexShaderSource);
 	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eVertex, src.generate());
+}
+
+vk::UniqueShaderModule ShaderManager::compileQuadDownsampleFragmentShader()
+{
+	VulkanSource src;
+	src.addSource(QuadDownsampleFragmentShaderSource);
+	return ShaderCompiler::Compile(vk::ShaderStageFlagBits::eFragment, src.generate());
 }
 
 vk::UniqueShaderModule ShaderManager::compileQuadFragmentShader(bool ignoreTexAlpha)

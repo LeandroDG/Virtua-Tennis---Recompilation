@@ -17,6 +17,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #pragma once
+#include "cfg/cfg.h"
 #include "types.h"
 #include "cfg/option.h"
 #include "gamepad_device.h"
@@ -64,6 +65,7 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
+		set_button(EMU_BTN_SMOOTHING, 61);		// F4
 
 		dirty = false;
 	}
@@ -75,6 +77,22 @@ protected:
 	KeyboardDevice(int maple_port, const char* apiName, bool remappable = true)
 		: GamepadDevice(maple_port, apiName, remappable) {
 		refreshName();
+	}
+
+	void addDefaultBindings() override
+	{
+		// Mappings saved before this button existed get its default key, once (so the user can unbind
+		// it later), unless the mapping already binds the button or uses that key.
+		if (config::loadBool("input", "SmoothingKeyAdded", false))
+			return;
+		config::saveBool("input", "SmoothingKeyAdded", true);
+		constexpr u32 key = 61;	// F4
+		if (input_mapper->get_button_code(0, EMU_BTN_SMOOTHING) == InputMapping::INVALID_CODE
+				&& input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{key, InputMapping::InputDef::InputType::BUTTON}}) == EMU_BTN_NONE)
+		{
+			input_mapper->set_button(EMU_BTN_SMOOTHING, key);
+			save_mapping();
+		}
 	}
 
 	void refreshName() override

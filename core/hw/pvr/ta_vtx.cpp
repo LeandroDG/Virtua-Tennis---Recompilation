@@ -1343,12 +1343,26 @@ private:
 static void getRegionTileClipping(u32& xmin, u32& xmax, u32& ymin, u32& ymax);
 static void getRegionSettings(int passNumber, RenderPass& pass);
 
+// draw calls of the list being parsed, from all its passes (see ta_model_smooth.cpp)
+static std::vector<ModelSmoothDraw> modelDraws;
+
 static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, rend_context& ctx, bool primRestart)
 {
 	const bool perPixel = config::RendererType == RenderType::OpenGL_OIT
 			|| config::RendererType == RenderType::DirectX11_OIT
 			|| config::RendererType == RenderType::Vulkan_OIT;
 	const bool mergeTranslucent = config::PerStripSorting || perPixel;
+
+	smoothModels(ctx.global_param_op, previousPass.op_count, pass.op_count, ctx);
+	smoothModels(ctx.global_param_pt, previousPass.pt_count, pass.pt_count, ctx);
+	// after the ball rounding, which moves the ball's strips: the model pass then leaves them alone
+	if (!modelDraws.empty())
+	{
+		std::vector<PolyParam> *const lists[] { &ctx.global_param_op, &ctx.global_param_pt, &ctx.global_param_tr };
+		const int firsts[] { (int)previousPass.op_count, (int)previousPass.pt_count, (int)previousPass.tr_count };
+		const int ends[] { (int)pass.op_count, (int)pass.pt_count, (int)pass.tr_count };
+		modelSmoothApply(ctx, modelDraws, lists, firsts, ends, 3);
+	}
 
 	if (config::RenderResolution > 480 && !config::EmulateFramebuffer && config::FixUpscaleBleedingEdge)
 	{
@@ -1401,6 +1415,7 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 	vd_ctx = ctx;
 
 	ta_parse_reset();
+	vd_rc.smoothGpu.clear();
 
 	PolyParam *bgpp = &vd_rc.global_param_op.front();
 	if (bgpp->pcw.Texture)
@@ -1409,6 +1424,11 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 	TA_context *childCtx = ctx;
 	int pass = 0;
 	RenderPass previousPass{};
+	modelDraws.clear();
+	for (TA_context *c = ctx; c != nullptr; c = c->nextContext)
+		modelDraws.insert(modelDraws.end(), c->rend.modelDraws.begin(), c->rend.modelDraws.end());
+	if (!modelDraws.empty())
+		modelSmoothBegin(modelDraws);
 
 	while (childCtx != nullptr)
 	{
@@ -1453,6 +1473,7 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 		childCtx = childCtx->nextContext;
 		pass++;
 	}
+	modelDraws.clear();
 
 	vd_ctx = nullptr;
 }

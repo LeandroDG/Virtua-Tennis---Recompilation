@@ -16,16 +16,14 @@ public:
 		vk::DeviceSize vertBytes;	// the game's vertices and the GPU's (binding 0)
 		u32 outBase;				// first GPU vertex (verts.size())
 	};
-	// Records the compute passes into cmdBuffer (submitted before the frame's drawing). False if the
-	// pipeline isn't available: the frame then lacks the curved models.
+	// Creates the pipeline the first time: false if it can't be (the drawer then keeps the frame's
+	// curved triangles out and the CPU path takes over)
+	bool init();
+	// Records the compute passes into cmdBuffer (submitted before the frame's drawing), after init()
 	bool record(vk::CommandBuffer cmdBuffer, vk::Buffer mainBuffer, const rend_context::SmoothGpuFrame& frame, const Inputs& in);
 	void term();
 
-	// the renderer can evaluate them (modelSmoothGpu)
-	static bool available();
-
 private:
-	bool init();
 
 	vk::UniqueDescriptorSetLayout descSetLayout;
 	vk::UniquePipelineLayout pipelineLayout;

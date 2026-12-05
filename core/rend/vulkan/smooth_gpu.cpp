@@ -1,5 +1,6 @@
 // Smooth Characters on the GPU (see smooth_gpu.h). The arithmetic mirrors ta_model_smooth.cpp's
-// CPU path (project, projNormal, lerpVertex, sealEdges, the fallback for points behind the camera).
+// CPU path (project, lerpVertex, sealEdges, the fallback for points behind the camera). The vertex
+// normals are vertex A's, as lerpVertex leaves them.
 #include "smooth_gpu.h"
 #include "vulkan_context.h"
 #include "compiler.h"
@@ -47,7 +48,7 @@ vec4 bytes(uint c) {
 	return vec4(float(c & 0xffu), float((c >> 8) & 0xffu), float((c >> 16) & 0xffu), float(c >> 24));
 }
 // Bit for bit the CPU path's arithmetic (ta_model_smooth.cpp): no fused multiply-adds (precise), and
-// correctly rounded divisions and square roots (the GPU's own are approximations), else a colour
+// correctly rounded divisions (the GPU's own are approximations), else a colour
 // rounds the other way here and there (+-1 on the court's curved patches)
 float divx(float a, float b)
 {
@@ -55,25 +56,6 @@ float divx(float a, float b)
 	precise float r = fma(-q, b, a);
 	precise float res = fma(r, 1.0 / b, q);
 	return res;
-}
-float sqrtx(float x)
-{
-	if (!(x > 0.0) || isinf(x))
-		return sqrt(x);
-	precise float s = sqrt(x);
-	precise float r = fma(-s, s, x);
-	precise float res = fma(r, divx(0.5, s), s);
-	return res;
-}
-vec3 crossx(vec3 a, vec3 b)
-{
-	precise vec3 r = vec3(a.y * b.z - b.y * a.z, a.z * b.x - b.z * a.x, a.x * b.y - b.x * a.y);
-	return r;
-}
-float dotx(vec3 a, vec3 b)
-{
-	precise float r = a.x * b.x + a.y * b.y + a.z * b.z;
-	return r;
 }
 uint mixBytes(uint ca, uint cb, uint cc, float wa, float wb, float wc)
 {
@@ -99,7 +81,7 @@ void main()
 		return;
 	}
 	const uint t = id;
-	const uint grid = tris[t * TW], nrm = tris[t * TW + 1u];
+	const uint grid = tris[t * TW];
 	const uint va = tris[t * TW + 2u], vb = tris[t * TW + 3u], vc = tris[t * TW + 4u];
 	const uint first = pc.outBase + tris[t * TW + 5u];
 	const int n = int(tris[t * TW + 6u] & 15u);
@@ -120,10 +102,6 @@ void main()
 		if (!(w > 1e-4))
 			ok = false;
 	}
-	const vec3 N0 = vec3(data[nrm], data[nrm + 1u], data[nrm + 2u]);
-	const vec3 N1 = vec3(data[nrm + 3u], data[nrm + 4u], data[nrm + 5u]);
-	const vec3 N2 = vec3(data[nrm + 6u], data[nrm + 7u], data[nrm + 8u]);
-	const vec3 c0 = crossx(r1, r2), c1 = crossx(r2, r0), c2 = crossx(r0, r1);
 	const vec3 cp[3] = vec3[3](corner(t, 0), corner(t, 1), corner(t, 2));
 	const vec3 pa = vpos(va), pb = vpos(vb), pc3 = vpos(vc);
 
@@ -145,7 +123,7 @@ void main()
 			vw[o + 6u] = floatBitsToUint(lerpF(va, vb, vc, 6u, u, v, w));
 			vw[o + 9u] = floatBitsToUint(lerpF(va, vb, vc, 9u, u, v, w));
 			vw[o + 10u] = floatBitsToUint(lerpF(va, vb, vc, 10u, u, v, w));
-			vec3 p, h;
+			vec3 p;
 			if (ok)
 			{
 				const vec3 g = vec3(data[grid + uint(i) * 3u], data[grid + uint(i) * 3u + 1u], data[grid + uint(i) * 3u + 2u]);
@@ -154,11 +132,6 @@ void main()
 				precise float px = (r1.x * g.x + r1.y * g.y + r1.z * g.z + tr.y) * iw;
 				precise float py = (r2.x * g.x + r2.y * g.y + r2.z * g.z + tr.z) * iw;
 				p = vec3(px, py, iw);
-				// projNormal
-				precise vec3 nm = N0 * u + N1 * v + N2 * w;
-				h = vec3(dotx(c0, nm), dotx(c1, nm), dotx(c2, nm));
-				const float len = sqrtx(dotx(h, h));
-				h = len > 1e-12 && !isinf(len) && !isnan(len) ? vec3(divx(h.x, len), divx(h.y, len), divx(h.z, len)) : vec3(0.0);
 				// sealEdges: the corners merged at seams, the straight open edges along the screen line
 				if (r == 0 && c == 0)
 					p = cp[0];
@@ -191,14 +164,10 @@ void main()
 				// behind the camera: the flat triangle (x, y and 1/w are linear on screen)
 				precise vec3 pf = pa * u + pb * v + pc3 * w;
 				p = pf;
-				h = vec3(lerpF(va, vb, vc, 11u, u, v, w), lerpF(va, vb, vc, 12u, u, v, w), lerpF(va, vb, vc, 13u, u, v, w));
 			}
 			vw[o] = floatBitsToUint(p.x);
 			vw[o + 1u] = floatBitsToUint(p.y);
 			vw[o + 2u] = floatBitsToUint(p.z);
-			vw[o + 11u] = floatBitsToUint(h.x);
-			vw[o + 12u] = floatBitsToUint(h.y);
-			vw[o + 13u] = floatBitsToUint(h.z);
 		}
 }
 )";
@@ -213,11 +182,6 @@ struct SmoothGpuPushConstants
 static constexpr u32 BindingCount = 5;
 // draws a frame may smooth (the screen, renders to a texture) times the frames in flight
 static constexpr u32 DescSetCount = 64;
-
-bool VulkanSmoothGpu::available()
-{
-	return VulkanContext::Instance() != nullptr;
-}
 
 bool VulkanSmoothGpu::init()
 {
@@ -302,7 +266,7 @@ bool VulkanSmoothGpu::record(vk::CommandBuffer cmdBuffer, vk::Buffer mainBuffer,
 		cmdBuffer.pushConstants(*pipelineLayout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(pc), &pc);
 		cmdBuffer.dispatch((copyCount + 63) / 64, 1, 1);
 	}
-	// for the drawing (vertex input) and the ray tracing's prep (compute), later in the submission
+	// for the drawing (vertex input, and any compute reading the vertices), later in the submission
 	cmdBuffer.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
 			vk::PipelineStageFlagBits::eVertexInput | vk::PipelineStageFlagBits::eVertexShader | vk::PipelineStageFlagBits::eComputeShader,
 			vk::DependencyFlags(),

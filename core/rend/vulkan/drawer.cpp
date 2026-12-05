@@ -302,7 +302,22 @@ void Drawer::UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const 
 	// Smooth Characters on the GPU (smooth_gpu.h): room for its vertices right after the game's, which
 	// the index refers to from verts.size() on
 	rend_context::SmoothGpuFrame& sg = rendContext->smoothGpu;
-	const bool smoothOnGpu = sg.vertCount != 0 && !sg.tris.empty();
+	const bool smoothFrame = sg.vertCount != 0 && !sg.tris.empty();
+	const bool smoothOnGpu = smoothFrame && smoothGpu.init();
+	if (smoothFrame && !smoothOnGpu)
+	{
+		// no pipeline: this frame's curved triangles all point at vertex 0 (degenerate, not drawn),
+		// the CPU path from the next frame on
+		modelSmoothGpu = false;
+		if (!sg.patched)
+		{
+			for (const rend_context::SmoothGpuFrame::Range& r : sg.idxRanges)
+				for (u32 i = r.first; i < r.end; i++)
+					if (rendContext->idx[i] != ~0u)
+						rendContext->idx[i] = 0;
+			sg.patched = true;
+		}
+	}
 	VulkanSmoothGpu::Inputs smoothIn {};
 	if (smoothOnGpu)
 	{
@@ -343,7 +358,8 @@ void Drawer::UploadMainBuffer(const VertexShaderUniforms& vertexUniforms, const 
 		offsets.lightsOffset = packNaomi2Lights(packer);
 	}
 
-	BufferData *buffer = GetMainBuffer(packer.size());
+	// (storage too: the GPU smoothing reads and writes it. Always, the buffers are reused)
+	BufferData *buffer = GetMainBuffer(packer.size(), vk::BufferUsageFlagBits::eStorageBuffer);
 	packer.upload(*buffer);
 	curMainBuffer = buffer->buffer.get();
 	if (smoothOnGpu)

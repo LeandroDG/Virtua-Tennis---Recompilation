@@ -157,6 +157,8 @@ public:
 		dead_zone = other.dead_zone;
 		saturation = other.saturation;
 		rumblePower = other.rumblePower;
+		defaultKeys = other.defaultKeys;
+		defaultKeysSaved = other.defaultKeysSaved;
 		for (int port = 0; port < 4; port++)
 		{
 			axes[port] = other.axes[port];
@@ -177,6 +179,11 @@ public:
 	float saturation = 1.0f;
 	int rumblePower = 100;
 	int version = CURRENT_FILE_VERSION;
+	//! Hotkeys added after this mapping was first saved whose default key was already offered to it,
+	//! once each, so that the user can unbind them (comma-separated names, see keyboard_device.h)
+	std::string defaultKeys;
+	//! The file had that list (older files: the global flags of the first ones tell instead)
+	bool defaultKeysSaved = false;
 
 	//! Resolves an ordered set of inputs into a key from a multi-input lookup
 	//! @param[in] port The port that the given inputs belong to [0,NUM_PORTS)

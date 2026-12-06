@@ -40,6 +40,21 @@ enum DCKeyboardModifiers {
 	DC_KBMOD_S2         = 0x80,
 };
 
+// Hotkeys added after keyboard mappings were first saved: their default key is offered once to each
+// mapping file (KeyboardDevice::addDefaultBindings), mappings made from the defaults have them already
+struct DefaultHotkey
+{
+	const char *name;
+	DreamcastKey button;
+	u32 key;
+};
+inline constexpr DefaultHotkey defaultHotkeys[] {
+	{ "HdTexturesKeyAdded", EMU_BTN_HDTEXTURES, 67 },	// F10
+	{ "SmoothingKeyAdded", EMU_BTN_SMOOTHING, 61 },		// F4
+	{ "HideHudKeyAdded", EMU_BTN_HIDE_HUD, 63 },		// F6
+	{ "PerfDiagKeyAdded", EMU_BTN_PERF_DIAG, 64 },		// F7
+};
+
 class KeyboardInputMapping : public InputMapping
 {
 public:
@@ -65,10 +80,12 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
-		set_button(EMU_BTN_HDTEXTURES, 67);		// F10
-		set_button(EMU_BTN_SMOOTHING, 61);		// F4
-		set_button(EMU_BTN_HIDE_HUD, 63);		// F6
-		set_button(EMU_BTN_PERF_DIAG, 64);		// F7
+		for (const DefaultHotkey& h : defaultHotkeys)
+		{
+			set_button(h.button, h.key);
+			defaultKeys += defaultKeys.empty() ? h.name : std::string(",") + h.name;
+		}
+		defaultKeysSaved = true;
 
 		dirty = false;
 	}
@@ -82,27 +99,31 @@ protected:
 		refreshName();
 	}
 
-	void addDefaultBindings() override
+	void addDefaultBindings(int system, bool clone) override
 	{
-		bool added = addDefaultKey("HdTexturesKeyAdded", EMU_BTN_HDTEXTURES, 67);	// F10
-		added |= addDefaultKey("SmoothingKeyAdded", EMU_BTN_SMOOTHING, 61);		// F4
-		added |= addDefaultKey("HideHudKeyAdded", EMU_BTN_HIDE_HUD, 63);		// F6
-		added |= addDefaultKey("PerfDiagKeyAdded", EMU_BTN_PERF_DIAG, 64);		// F7
-		if (added)
-			save_mapping();
+		bool changed = false;
+		for (const DefaultHotkey& h : defaultHotkeys)
+			changed |= addDefaultKey(h.name, h.button, h.key);
+		if (changed && !clone)
+			save_mapping(system);
 	}
 
-	// Mappings saved before a button existed get its default key, once (so the user can unbind it
-	// later), unless the mapping already binds the button or uses that key.
-	bool addDefaultKey(const char *flag, DreamcastKey button, u32 key)
+	// Mappings saved before a button existed get its default key, once per mapping file (so the user
+	// can unbind it later), unless the mapping already binds the button or uses that key.
+	// Returns true if the mapping changed.
+	bool addDefaultKey(const char *name, DreamcastKey button, u32 key)
 	{
-		if (config::loadBool("input", flag, false))
+		std::string& offered = input_mapper->defaultKeys;
+		if (("," + offered + ",").find("," + std::string(name) + ",") != std::string::npos)
 			return false;
-		config::saveBool("input", flag, true);
-		if (input_mapper->get_button_code(0, button) != InputMapping::INVALID_CODE
-				|| input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{key, InputMapping::InputDef::InputType::BUTTON}}) != EMU_BTN_NONE)
-			return false;
-		input_mapper->set_button(button, key);
+		offered += offered.empty() ? name : std::string(",") + name;
+		input_mapper->set_dirty();
+		// (files from before the per-file list: these flags were global, the key was offered already)
+		if (!input_mapper->defaultKeysSaved && config::loadBool("input", name, false))
+			return true;
+		if (input_mapper->get_button_code(0, button) == InputMapping::INVALID_CODE
+				&& input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{key, InputMapping::InputDef::InputType::BUTTON}}) == EMU_BTN_NONE)
+			input_mapper->set_button(button, key);
 		return true;
 	}
 

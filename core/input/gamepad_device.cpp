@@ -681,7 +681,7 @@ bool GamepadDevice::find_mapping(int system /* = settings.platform.system */)
 					input_mapper = std::make_shared<InputMapping>(*input_mapper);
 				perGameMapping = perGame;
 				rumblePower = input_mapper->rumblePower;
-				addDefaultBindings();
+				addDefaultBindings(system, cloneMapping);
 				return true;
 			}
 			if (!perGame)

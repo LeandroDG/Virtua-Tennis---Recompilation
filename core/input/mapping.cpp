@@ -460,6 +460,8 @@ void InputMapping::load(hostfs::File* fp)
 	int sat = std::clamp(mf.getInt("emulator", "saturation", 100), 50, 200);
 	this->saturation = (float)sat / 100.f;
 	this->rumblePower = mf.getInt("emulator", "rumble_power", this->rumblePower);
+	defaultKeysSaved = mf.hasEntry("emulator", "default_keys");
+	defaultKeys = mf.get("emulator", "default_keys", "");
 
 	version = mf.getInt("emulator", "version", 1);
 	if (version < 3)
@@ -949,6 +951,7 @@ bool InputMapping::save(const std::string& name)
 	mf.set("emulator", "dead_zone", (int)std::round(this->dead_zone * 100.f));
 	mf.set("emulator", "saturation", (int)std::round(this->saturation * 100.f));
 	mf.set("emulator", "rumble_power", this->rumblePower);
+	mf.set("emulator", "default_keys", defaultKeys);
 	mf.set("emulator", "version", CURRENT_FILE_VERSION);
 
 	int bindIndex = 0;

@@ -127,7 +127,8 @@ public:
 	static void load_system_mappings();
 	virtual bool find_mapping(int system = settings.platform.system);
 	// Bind newly added buttons in mappings saved before they existed
-	virtual void addDefaultBindings() {}
+	// A mapping was just loaded for system. clone: copied from the Dreamcast one, not saved yet
+	virtual void addDefaultBindings(int system, bool clone) {}
 	virtual void resetMappingToDefault(bool arcade, bool gamepad) {
 		input_mapper = getDefaultMapping();
 	}

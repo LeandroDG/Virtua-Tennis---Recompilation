@@ -76,6 +76,7 @@ Option<bool> Widescreen("rend.WideScreen");
 Option<bool> SuperWidescreen("rend.SuperWideScreen");
 Option<bool> ShowFPS("rend.ShowFPS");
 Option<bool> Fxaa("rend.FXAA");
+Option<bool> HideArcadeHud("rend.HideArcadeHud");
 #ifdef VNBA_PRODUCT
 // Virtua Tennis reads its render-to-texture passes back from VRAM (attract mode grey/blur effect)
 Option<bool> RenderToTextureBuffer("rend.RenderToTextureBuffer", true);

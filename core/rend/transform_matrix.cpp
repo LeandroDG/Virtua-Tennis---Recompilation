@@ -330,10 +330,21 @@ int getRttUpscale(int width, int height)
 	default:
 		return 1;
 	}
-	// The smallest whole multiple that reaches the internal resolution, so that the effects are as sharp as the rest of the frame
+	// The smallest whole multiple that reaches the internal resolution, so that the effects are as sharp as the rest of the frame.
+	// The texture that samples the pass is at least its power-of-two size: keep that view within what the
+	// renderers serve from the big image (HiresRttRegistry::find), or the lookup falls back to the native copy.
 	constexpr int MaxSize = 4096;
+	constexpr u64 MaxViewSize = 8192;
+	constexpr u64 MaxViewPixels = 32 * 1024 * 1024;
+	auto pow2 = [](u64 v) { u64 p = 8; while (p < v) p <<= 1; return p; };
+	const u64 texW = pow2(width);
+	const u64 texH = pow2(height);
+	auto fits = [&](u64 s) {
+		return std::max(width, height) * s <= (u64)MaxSize && texW * s <= MaxViewSize && texH * s <= MaxViewSize
+				&& texW * texH * s * s <= MaxViewPixels;
+	};
 	int scale = 1;
-	while (scale * 480 < config::RenderResolution && std::max(width, height) * (scale + 1) <= MaxSize)
+	while (scale * 480 < config::RenderResolution && fits(scale + 1))
 		scale++;
 	return scale;
 }

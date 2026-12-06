@@ -202,19 +202,25 @@ static u32 wsAspectFor(int stretch)
 	return bits;
 }
 
-// An aspect value of a camera pool: the original 4/3, or one written by this code for any window
-// shape (savestates keep the value of the shape they were made with), or the fixed 16/9 of older
-// builds.
-static bool wsIsCameraAspect(u32 bits)
+// The camera pools found so far (addresses), and whether ScreenStretching holds our override
+static std::vector<u32> wsPools;
+static bool wsStretchOverridden;
+
+// The original 4/3 of a camera pool, or the fixed 16/9 of older builds (savestates)
+static bool wsIsOriginalAspect(u32 bits)
 {
-	if ((bits & 0xFFFFFFF0) == 0x3FAAAAA0)	// ~4/3
-		return true;
+	constexpr u32 OLD_16_9 = 0x3FE38E39;
+	return (bits & 0xFFFFFFF0) == 0x3FAAAAA0 || bits == OLD_16_9;	// ~4/3
+}
+
+// An aspect value written by this code for another window shape (savestates keep the value of the
+// shape they were made with). VT1 also has other constants of this kind next to 0.3 and 3000
+// (10/3 at 0x0C2860C4 and 0x0C3BE108), so these only count at a pool that held 4/3 before.
+static bool wsIsWrittenAspect(u32 bits)
+{
 	float f;
 	memcpy(&f, &bits, 4);
-	if (!(f > 1.3f && f < 3.6f))
-		return false;
-	constexpr u32 OLD_16_9 = 0x3FE38E39;
-	return bits == OLD_16_9 || bits == wsAspectFor((int)std::lround(f * 75.f));
+	return f > 1.3f && f < 3.6f && bits == wsAspectFor((int)std::lround(f * 75.f));
 }
 
 // Game closed: the next one decides its mode again
@@ -222,6 +228,7 @@ void aot_ws_unload()
 {
 	aot_ws_active = false;
 	wsGameMode = -1;
+	wsPools.clear();
 	// no 4:3 squeeze of the 2D layer until the next game decides (BIOS boot frames)
 	extern float vnba_sprite_squeeze;
 	vnba_sprite_squeeze = 1.f;
@@ -254,7 +261,13 @@ static void wsTick(bool force)
 	for (u32 a = start; a + 12 < end; a += 4)
 	{
 		const u32 *w = (const u32 *)&mem_b[(a - 8) & RAM_MASK];
-		if (w[2] == wide || !wsIsCameraAspect(w[2]))
+		if (w[2] == wide)
+			continue;
+		const bool original = wsIsOriginalAspect(w[2]);
+		if (!original && !wsIsWrittenAspect(w[2]))
+			continue;
+		const bool known = std::find(wsPools.begin(), wsPools.end(), a) != wsPools.end();
+		if (!original && !known)
 			continue;
 		bool camera = false;
 		for (int k = -1; k <= 5 && !camera; k++)
@@ -262,6 +275,8 @@ static void wsTick(bool force)
 				camera = true;
 		if (!camera)
 			continue;
+		if (!known)
+			wsPools.push_back(a);
 		addrspace::write32(a, wide);	// through the bus: write protection re-verifies the page
 	}
 }
@@ -286,9 +301,17 @@ void aot_ws_apply_overrides()
 	if (aot_ws_active)
 	{
 		config::ScreenStretching.override(wsStretch);	// native: 4:3 frame -> the window's shape
+		wsStretchOverridden = true;
 		extern float vnba_sprite_squeeze;
 		if (getenv("VNBA_HUD_STRETCH") == nullptr)
 			vnba_sprite_squeeze = 100.f / wsStretch;	// 2D back to 4:3
+	}
+	else if (wsStretchOverridden)
+	{
+		// Native before a reset of the same game, not any more: back to the user's setting
+		config::ScreenStretching.reset();
+		config::ScreenStretching.load();
+		wsStretchOverridden = false;
 	}
 }
 

@@ -419,6 +419,11 @@ void gui_settings_video()
         ImGui::Text("%s", T("Pixel Buffer Size"));
         ImGui::SameLine();
         ShowHelpMarker(T("The size of the pixel buffer. May need to be increased when upscaling by a large factor."));
+#ifdef VNBA_PRODUCT
+		if (config::PixelBufferSize < 1_GB)
+			ImGui::TextColored(ImVec4(1.f, 0.8f, 0.f, 1.f), "%s",
+					T("Below 1 GB some scenes may show garbage at high resolutions (e.g. the Virtua Tennis intro)."));
+#endif
 
         OptionSlider(T("Maximum Layers"), config::PerPixelLayers, 8, 128,
         		T("Maximum number of transparent layers. May need to be increased for some complex scenes. Decreasing it may improve performance."));

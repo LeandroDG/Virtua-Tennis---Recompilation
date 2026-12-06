@@ -223,6 +223,61 @@ static bool wsIsWrittenAspect(u32 bits)
 	return f > 1.3f && f < 3.6f && bits == wsAspectFor((int)std::lround(f * 75.f));
 }
 
+// The words around an aspect value w[2] (at address a, w = a - 8) look like a camera's literal pool
+static bool wsIsCameraPool(const u32 *w)
+{
+	constexpr u32 FAR_3000 = 0x453B8000, FAR_300 = 0x43960000;
+	for (int k = -1; k <= 5; k++)
+		if (k != 2 && (w[k] == FAR_3000 || w[k] == FAR_300))
+			return true;
+	// Same camera routine without a far plane in the pool (VT2 replay camera at 0x0C0538FC):
+	// aspect, 65536.0, <pointer>, 360.0
+	constexpr u32 F_65536 = 0x47800000, F_360 = 0x43B40000;
+	return w[3] == F_65536 && w[5] == F_360;
+}
+
+// Calls f(address, words) for each word of the game's program (words: from address - 8 on)
+template<typename F>
+static void wsForEachProgramWord(F f)
+{
+	const AotGameInfo& g = aot_game_info();
+	if (!g.valid)
+		return;
+	const u32 start = std::max(g.progStart, 0x0C000000u) + 8;
+	const u32 end = std::min(g.progEnd, 0x0C000000u + RAM_SIZE);
+	for (u32 a = start; a + 12 < end; a += 4)
+		f(a, (const u32 *)&mem_b[(a - 8) & RAM_MASK]);
+}
+
+// Savestates keep the camera pools as they were saved: one made with native widescreen and loaded
+// with it off would keep the wide cameras. Before a state is loaded the 4:3 pools are noted (with
+// native widescreen off nothing is patched), after it those the state brought widened are put back.
+static std::vector<std::pair<u32, u32>> wsLoadPools;	// address, 4:3 value
+
+void aot_ws_before_load()
+{
+	wsLoadPools.clear();
+	if (wsGameMode < 0 || aot_ws_active)
+		return;
+	wsForEachProgramWord([](u32 a, const u32 *w) {
+		if ((w[2] & 0xFFFFFFF0) == 0x3FAAAAA0 && wsIsCameraPool(w))
+			wsLoadPools.emplace_back(a, w[2]);
+	});
+}
+
+void aot_ws_after_load()
+{
+	constexpr u32 OLD_16_9 = 0x3FE38E39;
+	// (straight into RAM like the state itself, before the executor's cache is reset)
+	for (const auto& [a, bits] : wsLoadPools)
+	{
+		u32& v = *(u32 *)&mem_b[a & RAM_MASK];
+		if (v != bits && (wsIsWrittenAspect(v) || v == OLD_16_9))
+			v = bits;
+	}
+	wsLoadPools.clear();
+}
+
 // Game closed: the next one decides its mode again
 void aot_ws_unload()
 {
@@ -243,7 +298,6 @@ static void wsTick(bool force)
 	static u32 n;
 	if ((n++ & 0x3FFF) != 0 && !force)	// ~ every 2 frames
 		return;
-	constexpr u32 FAR_3000 = 0x453B8000, FAR_300 = 0x43960000;
 	// follow the window (resize, full screen)
 	const int stretch = wsTargetStretch();
 	if (stretch != wsStretch || wsAspectBits == 0)
@@ -253,32 +307,19 @@ static void wsTick(bool force)
 	}
 	const u32 wide = wsAspectFor(wsStretch);
 	wsAspectBits = wide;
-	const AotGameInfo& g = aot_game_info();
-	if (!g.valid)
-		return;
-	const u32 start = std::max(g.progStart, 0x0C000000u) + 8;
-	const u32 end = std::min(g.progEnd, 0x0C000000u + RAM_SIZE);
-	for (u32 a = start; a + 12 < end; a += 4)
-	{
-		const u32 *w = (const u32 *)&mem_b[(a - 8) & RAM_MASK];
+	wsForEachProgramWord([wide](u32 a, const u32 *w) {
 		if (w[2] == wide)
-			continue;
+			return;
 		const bool original = wsIsOriginalAspect(w[2]);
 		if (!original && !wsIsWrittenAspect(w[2]))
-			continue;
+			return;
 		const bool known = std::find(wsPools.begin(), wsPools.end(), a) != wsPools.end();
-		if (!original && !known)
-			continue;
-		bool camera = false;
-		for (int k = -1; k <= 5 && !camera; k++)
-			if (k != 2 && (w[k] == FAR_3000 || w[k] == FAR_300))
-				camera = true;
-		if (!camera)
-			continue;
+		if ((!original && !known) || !wsIsCameraPool(w))
+			return;
 		if (!known)
 			wsPools.push_back(a);
 		addrspace::write32(a, wide);	// through the bus: write protection re-verifies the page
-	}
+	});
 }
 
 void aot_ws_tick()

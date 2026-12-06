@@ -9,6 +9,7 @@
 #include "pvr_mem.h"
 #include "Renderer_if.h"
 #include "cfg/option.h"
+#include "rend/perf_diag.h"
 
 #include <algorithm>
 #include <utility>
@@ -1383,6 +1384,7 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 			|| config::RendererType == RenderType::Vulkan_OIT;
 	const bool mergeTranslucent = config::PerStripSorting || perPixel;
 
+	perfdiag::Scope diagSmooth(perfdiag::CpuSmooth);
 	smoothModels(ctx.global_param_op, previousPass.op_count, pass.op_count, ctx);
 	smoothModels(ctx.global_param_pt, previousPass.pt_count, pass.pt_count, ctx);
 	// after the ball rounding, which moves the ball's strips: the model pass then leaves them alone
@@ -1393,6 +1395,7 @@ static void parseRenderPass(RenderPass& pass, const RenderPass& previousPass, re
 		const int ends[] { (int)pass.op_count, (int)pass.pt_count, (int)pass.tr_count };
 		modelSmoothApply(ctx, modelDraws, lists, firsts, ends, 3);
 	}
+	diagSmooth.end();
 
 	if (config::RenderResolution > 480 && !config::EmulateFramebuffer && config::FixUpscaleBleedingEdge)
 	{
@@ -1458,7 +1461,10 @@ static void ta_parse_vdrc(TA_context* ctx, bool primRestart)
 	for (TA_context *c = ctx; c != nullptr; c = c->nextContext)
 		modelDraws.insert(modelDraws.end(), c->rend.modelDraws.begin(), c->rend.modelDraws.end());
 	if (!modelDraws.empty())
+	{
+		perfdiag::Scope diag(perfdiag::CpuSmooth);
 		modelSmoothBegin(modelDraws);
+	}
 
 	while (childCtx != nullptr)
 	{

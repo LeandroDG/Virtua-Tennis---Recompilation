@@ -3,6 +3,7 @@
 #include "rend/texconv.h"
 #include "rend/transform_matrix.h"
 #include "rend/rtt_deferred.h"
+#include "rend/perf_diag.h"
 #include "cfg/option.h"
 #include "emulator.h"
 #include "serialize.h"
@@ -217,6 +218,9 @@ private:
 #endif
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Process");
+			perfdiag::Scope diag(perfdiag::CpuProcess);
+			if (taContext->rend.isRTT)
+				perfdiag::accum(perfdiag::RttPasses, 1);
 			try {
 				renderer->Process(taContext);
 			} catch (...) {
@@ -233,6 +237,7 @@ private:
 		rend_allow_rollback();
 		{
 			FC_PROFILE_SCOPE_NAMED("Renderer::Render");
+			perfdiag::Scope diag(perfdiag::CpuRender);
 			try {
 				renderer->Render();
 			} catch (...) {
@@ -268,6 +273,7 @@ private:
 	{
 		FC_PROFILE_SCOPE;
 
+		perfdiag::Scope diag(perfdiag::CpuPresent);
 		if (renderer->Present())
 		{
 			presented = true;

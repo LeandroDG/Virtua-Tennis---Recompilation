@@ -19,6 +19,7 @@
 #include "rtt_deferred.h"
 #include "TexCache.h"
 #include "hw/pvr/pvr_mem.h"
+#include "perf_diag.h"
 
 #include <xxhash.h>
 #include <algorithm>
@@ -75,7 +76,12 @@ void retire(Pass& pass, State state)
 // Writes the pass to VRAM, keeping the pixels the game changed since it was rendered
 void write(Pass& pass)
 {
-	pass.source->ready(true);
+	{
+		perfdiag::Scope diag(perfdiag::WaitRtt);
+		pass.source->ready(true);
+	}
+	perfdiag::Scope diag(perfdiag::RttCopy);
+	perfdiag::accum(perfdiag::RttWritten, 1);
 	std::vector<u32> rgba(pass.width * pass.height);
 	pass.source->read((u8 *)rgba.data());
 	// WriteTextureToVRam steps through pitch x height bytes (width x height pixels when the line stride is

@@ -721,6 +721,8 @@ vk::CommandBuffer ScreenDrawer::BeginRenderPass()
 		frameRendered = false;
 		vk::CommandBuffer commandBuffer = commandPool->Allocate(true);
 		commandBuffer.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		if (!emulateFramebuffer)
+			frameTimer.begin(commandBuffer);
 
 		if (transitionNeeded[GetCurrentImage()])
 		{
@@ -759,6 +761,7 @@ void ScreenDrawer::EndRenderPass()
 	}
 	else
 	{
+		frameTimer.end(currentCommandBuffer);
 		currentCommandBuffer.end();
 		commandPool->EndFrame();
 		aspectRatio = getOutputFramebufferAspectRatio();

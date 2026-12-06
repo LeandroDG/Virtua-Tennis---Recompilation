@@ -706,6 +706,8 @@ vk::CommandBuffer OITScreenDrawer::NewFrame()
 		NewImage();
 		currentCommandBuffer = commandPool->Allocate(true);
 		currentCommandBuffer.begin(vk::CommandBufferBeginInfo(vk::CommandBufferUsageFlagBits::eOneTimeSubmit));
+		if (!emulateFramebuffer)
+			frameTimer.begin(currentCommandBuffer);
 	}
 	matrices.CalcMatrices(rendContext, viewport.extent.width, viewport.extent.height);
 

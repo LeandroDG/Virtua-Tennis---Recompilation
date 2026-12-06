@@ -372,4 +372,19 @@ void applySupersampling()
 }
 #endif
 
+int shownPictureHeight()
+{
+	int h = RenderResolution;
+#ifdef VNBA_PRODUCT
+	// The output size (or the window), whichever is smaller
+	const int out = outputPictureHeight();
+	if (out > 0)
+		h = std::min(h, out);
+	const int win = windowPictureHeight();
+	if (win > 0)
+		h = std::min(h, win);
+#endif
+	return h;
+}
+
 } // namespace config

@@ -78,7 +78,9 @@ int drawLevel(u32 model, const float *m)
 	float ys = 0.f;
 	for (int i = 0; i < 3; i++)
 		ys += (r2[i] - k * r0[i]) * (r2[i] - k * r0[i]);
-	const float radiusPx = std::max(r, MinLevelRadius) * std::sqrt(ys) / w * config::RenderResolution / 480.f;
+	// In pixels of the picture shown: supersampling's extra pixels are averaged away and need no finer
+	// curve (at 3x they made ~2-3 times more vertices: ~5 ms more on the render thread, the frame rate's limit)
+	const float radiusPx = std::max(r, MinLevelRadius) * std::sqrt(ys) / w * config::shownPictureHeight() / 480.f;
 	if (!std::isfinite(radiusPx))
 		return 1;
 	return 1 + (int)std::clamp(radiusPx / PixelsPerLevel, 0.f, MaxLevel - 1.f);

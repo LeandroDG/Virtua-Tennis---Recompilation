@@ -422,10 +422,14 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	const float z = v[0].z;
 	float minx = v[0].x, maxx = v[0].x, miny = v[0].y, maxy = v[0].y;
+	// The 2D layer is drawn at one literal depth (1.01, 2, 10000...). exactDepth records whether
+	// all depths are exactly equal; it is used for fix 1 below.
+	bool exactDepth = true;
 	for (u32 i = 1; i < count; i++)
 	{
 		if (std::fabs(v[i].z - z) > z * 1e-4f)
 			return;
+		exactDepth = exactDepth && v[i].z == z;
 		minx = std::min(minx, v[i].x);
 		maxx = std::max(maxx, v[i].x);
 		miny = std::min(miny, v[i].y);
@@ -443,9 +447,28 @@ static void wsPolyHook(Vertex *v, u32 count, u32 listType, PolyParam *pp)
 		return;
 	}
 	// Flat polygons are 2D: the HUD (constant depth >= 1) and the menus (player select: frames,
-	// boxes and panels at ~0.0025). The 3D scene never produces polygons of constant depth.
+	// boxes and panels at ~0.0025). 3D planes facing the camera can be flat too: see below.
 	if (minx <= 1.f && maxx >= 639.f)
 		return;	// full-screen 2D layer (fade)
+	// Fix 1 - stray triangles and holes in faces (VT2 replay face close-ups, VT1 player select):
+	// small 3D triangles facing the camera have nearly constant depth (spread ~1e-5..2e-4). With
+	// the 1e-4 tolerance alone they were squeezed and moved out of place. Only exactly constant
+	// depth counts as 2D.
+	if (!exactDepth)
+		return;
+	// Fix 2 - VT2 intro player cards jumping sideways: they (and the decorations behind them) are
+	// 3D planes facing the camera whose depths are exactly equal in some frames and 1 ulp apart in
+	// others, so fix 1 alone squeezed them every other frame. The 2D art is point sampled (checked
+	// on the HUD, menus, player select and matches of both games); a flat polygon with a
+	// bilinear-filtered texture is 3D and is never squeezed.
+	if (pp->pcw.Texture && pp->tsp.FilterMode != 0)
+		return;
+	// Fix 3 - VT1 SEGA logo letters and falling TM jumping, VT2 Virtua Tennis logo too narrow: faces
+	// of 3D objects that turn to face the camera are flat for a frame (exact depth, point sampled).
+	// The 2D layer never uses backface culling (cull mode 0/1, checked on the HUD, menus, player
+	// select and matches of both games): a flat polygon culled by orientation is 3D.
+	if (pp->isp.CullMode >= 2)
+		return;
 	for (u32 i = 0; i < count; i++)
 		v[i].x = 320.f + (v[i].x - 320.f) * vnba_sprite_squeeze;
 }

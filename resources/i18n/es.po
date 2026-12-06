@@ -3039,3 +3039,20 @@ msgstr "Textos de arcade: ocultos"
 
 msgid "Arcade HUD: shown"
 msgstr "Textos de arcade: visibles"
+
+#, c-format
+msgid "State saved to slot %d"
+msgstr "Estado guardado en la ranura %d"
+
+#, c-format
+msgid "State loaded from slot %d"
+msgstr "Estado cargado de la ranura %d"
+
+msgid "State loaded"
+msgstr "Estado cargado"
+
+msgid "Fast forward: on"
+msgstr "Avance rápido: activado"
+
+msgid "Fast forward: off"
+msgstr "Avance rápido: desactivado"

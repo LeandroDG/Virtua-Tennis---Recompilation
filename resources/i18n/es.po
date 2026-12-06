@@ -3052,6 +3052,9 @@ msgstr "Textos de arcade: ocultos"
 msgid "Arcade HUD: shown"
 msgstr "Textos de arcade: visibles"
 
+msgid "Toggle HD Textures"
+msgstr "Activar / desactivar texturas HD"
+
 msgid "HD textures: on"
 msgstr "Texturas HD: activadas"
 
@@ -3063,6 +3066,7 @@ msgstr "Texturas HD: no cargadas"
 
 msgid "Turn on Load Custom Textures in Video settings"
 msgstr "Activa Cargar texturas personalizadas en Vídeo"
+
 #, c-format
 msgid "State saved to slot %d"
 msgstr "Estado guardado en la ranura %d"

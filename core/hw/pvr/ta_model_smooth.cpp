@@ -68,6 +68,10 @@ constexpr float MaxSwingPerWidth = 0.5f;
 // middle as the cloth strip under them: they are layers like the translucent decals, and follow
 // the cloth instead of curving on their own (the cloth would bulge through them)
 constexpr float LayerEndDistance = 0.05f;
+// and a loose strip (see markLoose) lies at most this far from the cloth, inside one of its triangles
+// (barycentric slack LooseInside)
+constexpr float LooseMaxGap = 0.1f;
+constexpr float LooseInside = 0.05f;
 
 // A vertex record (32 bytes) that lies inside RAM, at or after the model's start
 inline bool recordOk(u32 rec, u32 model) {
@@ -428,6 +432,58 @@ void markLayers(std::vector<RawStrip>& raw)
 			}
 	}
 }
+
+// Marks the small opaque strips laid on the cloth as overlays: VT1 also draws sleeve logos as a loose
+// quad (no corner shared with any other strip) lying on the sleeve, flush with it or a hair above.
+// Left alone, the curved cloth swallows it but for the edges; as a decal it follows the cloth.
+void markLoose(std::vector<RawStrip>& raw)
+{
+	auto shared = [&](const V3& q, size_t self) {
+		for (size_t a = 0; a < raw.size(); a++)
+			if (a != self)
+				for (const RawVertex& rv : raw[a].v)
+				{
+					const V3 e = rv.p - q;
+					if (glm::dot(e, e) < 1e-6f)
+						return true;
+				}
+		return false;
+	};
+	// on (or just above) an opaque triangle of another strip, inside it
+	auto lying = [&](const V3& q, size_t self) {
+		for (size_t a = 0; a < raw.size(); a++)
+		{
+			const RawStrip& base = raw[a];
+			if (a == self || base.overlay)
+				continue;
+			for (size_t k = 0; k + 2 < base.v.size(); k++)
+			{
+				const V3 P0 = base.v[k].p, e1 = base.v[k + 1].p - P0, e2 = base.v[k + 2].p - P0, d = q - P0;
+				const float d11 = glm::dot(e1, e1), d12 = glm::dot(e1, e2), d22 = glm::dot(e2, e2);
+				const float den = d11 * d22 - d12 * d12;
+				if (!(den > 1e-12f))
+					continue;
+				const float d1 = glm::dot(d, e1), d2 = glm::dot(d, e2);
+				const float v = (d22 * d1 - d12 * d2) / den, w = (d11 * d2 - d12 * d1) / den;
+				if (v < -LooseInside || w < -LooseInside || v + w > 1.f + LooseInside)
+					continue;
+				if (glm::length(d - e1 * v - e2 * w) <= LooseMaxGap)
+					return true;
+			}
+		}
+		return false;
+	};
+	for (size_t b = 0; b < raw.size(); b++)
+	{
+		RawStrip& top = raw[b];
+		if (top.overlay || top.v.size() < 3 || top.v.size() > 6)
+			continue;
+		bool loose = true;
+		for (const RawVertex& rv : top.v)
+			loose = loose && !shared(rv.p, b) && lying(rv.p, b);
+		top.overlay = loose;
+	}
+}
 } // namespace
 
 Vertex lerpVertex(const Vertex& a, const Vertex& b, const Vertex& c, float wa, float wb, float wc)
@@ -476,6 +532,7 @@ std::shared_ptr<const ModelSmoothCache> modelSmoothBuild(u32 addr, int level, co
 	if (!parseModel(addr, raw))
 		return nullptr;
 	markLayers(raw);
+	markLoose(raw);
 	const int n = level;
 	const int gridFloats = (n + 1) * (n + 2) / 2 * 3;
 

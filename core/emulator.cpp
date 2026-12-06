@@ -938,10 +938,19 @@ void Emulator::loadstate(Deserializer& deser)
 #endif
 	memwatch::unprotect();
 	memwatch::reset();
+#ifdef VNBA_PRODUCT
+	// widescreen off: put back the 4:3 cameras of a state saved with native widescreen (aot_boot.cpp)
+	extern void aot_ws_before_load();
+	extern void aot_ws_after_load();
+	aot_ws_before_load();
+#endif
 
 	dc_deserialize(deser);
 
 	mmu_set_state();
+#ifdef VNBA_PRODUCT
+	aot_ws_after_load();
+#endif
 	getSh4Executor()->ResetCache();
 	EventManager::event(Event::LoadState);
 }

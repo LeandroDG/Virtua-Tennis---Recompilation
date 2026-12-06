@@ -151,6 +151,7 @@ public:
 	void Term()
 	{
 		screenPipelineManager.reset();
+		frameTimer.term();
 		OITDrawer::Term();
 	}
 
@@ -166,6 +167,7 @@ public:
 		}
 		else
 		{
+			frameTimer.end(currentCommandBuffer);
 			currentCommandBuffer.end();
 			commandPool->EndFrame();
 			aspectRatio = getOutputFramebufferAspectRatio();
@@ -202,6 +204,7 @@ private:
 	float aspectRatio = 0.f;
 	bool frameStarted = false;
 	bool emulateFramebuffer = false;
+	VulkanFrameTimer frameTimer;
 };
 
 class OITTextureDrawer : public OITDrawer

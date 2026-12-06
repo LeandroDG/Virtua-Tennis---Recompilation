@@ -23,6 +23,7 @@
 #include "vulkan.h"
 #include "buffer.h"
 #include "commandpool.h"
+#include "frame_timer.h"
 #include "smooth_gpu.h"
 #include "pipeline.h"
 #include "shaders.h"
@@ -316,6 +317,7 @@ public:
 		depthAttachment.reset();
 		transitionNeeded.clear();
 		clearNeeded.clear();
+		frameTimer.term();
 		Drawer::Term();
 	}
 
@@ -352,6 +354,7 @@ private:
 	bool frameRendered = false;
 	float aspectRatio = 0.f;
 	bool emulateFramebuffer = false;
+	VulkanFrameTimer frameTimer;
 };
 
 class TextureDrawer : public Drawer

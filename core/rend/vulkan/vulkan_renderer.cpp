@@ -26,6 +26,7 @@
 #include "hw/pvr/ta.h"
 #include "rend/transform_matrix.h"
 #include "rend/rtt_deferred.h"
+#include "rend/perf_diag.h"
 
 // VRAM bytes a texture lookup may read (a little more for mipmaps)
 static void textureVramRange(TSP tsp, TCW tcw, u32& address, u32& size)
@@ -85,6 +86,7 @@ void BaseVulkanRenderer::Term()
 
 BaseTextureCacheData *BaseVulkanRenderer::GetTexture(TSP tsp, TCW tcw, int area)
 {
+	perfdiag::Scope diag(perfdiag::CpuTex);
 	if (!hiresRttCache.empty())
 	{
 		// Without the VRAM copy (option turned off), passes no longer replace or invalidate the entries

@@ -61,6 +61,7 @@ enum DreamcastKey
 	EMU_BTN_HDTEXTURES,	// toggle custom (HD) textures
 	EMU_BTN_SMOOTHING,	// cycles Round Ball / Smooth Characters
 	EMU_BTN_HIDE_HUD,	// toggles Hide arcade HUD
+	EMU_BTN_PERF_DIAG,	// toggles the performance diagnostics overlay
 
 	// Real axes
 	DC_AXIS_TRIGGERS	= 0x1000000,

@@ -3067,6 +3067,60 @@ msgstr "Texturas HD: no cargadas"
 msgid "Turn on Load Custom Textures in Video settings"
 msgstr "Activa Cargar texturas personalizadas en Vídeo"
 
+msgid "Toggle Performance Diagnostics"
+msgstr "Mostrar / ocultar diagnóstico de rendimiento"
+
+msgid "Performance diagnostics: shown"
+msgstr "Diagnóstico de rendimiento: visible"
+
+msgid "Performance diagnostics: hidden"
+msgstr "Diagnóstico de rendimiento: oculto"
+
+msgid "Performance diagnostics"
+msgstr "Diagnóstico de rendimiento"
+
+msgid "worst 5 s"
+msgstr "peor 5 s"
+
+msgid "Frame"
+msgstr "Cuadro"
+
+msgid "GPU: screen"
+msgstr "GPU: pantalla"
+
+msgid "CPU: parse"
+msgstr "CPU: armado del cuadro"
+
+msgid "  textures"
+msgstr "  texturas"
+
+msgid "  smoothing"
+msgstr "  suavizado"
+
+msgid "CPU: record commands"
+msgstr "CPU: grabar comandos"
+
+msgid "CPU: present"
+msgstr "CPU: presentar"
+
+msgid "CPU waits for GPU: frame"
+msgstr "CPU espera a la GPU: cuadro"
+
+msgid "CPU waits for GPU: render to texture"
+msgstr "CPU espera a la GPU: render a textura"
+
+msgid "Render to texture to VRAM"
+msgstr "Render a textura a VRAM"
+
+msgid "Renders to texture (count)"
+msgstr "Renders a textura (cantidad)"
+
+msgid "  written to VRAM (count)"
+msgstr "  escritos a VRAM (cantidad)"
+
+msgid "Textures uploaded (KB)"
+msgstr "Texturas subidas (KB)"
+
 #, c-format
 msgid "State saved to slot %d"
 msgstr "Estado guardado en la ranura %d"

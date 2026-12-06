@@ -234,6 +234,7 @@ static constexpr Mapping dcButtons_src[] = {
 	{ EMU_BTN_HDTEXTURES, Tnop("Toggle HD Textures") },
 	{ EMU_BTN_SMOOTHING, Tnop("Cycle Smoothing (Ball / Characters)") },
 	{ EMU_BTN_HIDE_HUD, Tnop("Toggle Arcade HUD") },
+	{ EMU_BTN_PERF_DIAG, Tnop("Toggle Performance Diagnostics") },
 
 	{ EMU_BTN_NONE, nullptr }
 };
@@ -297,6 +298,7 @@ static constexpr Mapping arcadeButtons_src[] = {
 	{ EMU_BTN_HDTEXTURES, Tnop("Toggle HD Textures") },
 	{ EMU_BTN_SMOOTHING, Tnop("Cycle Smoothing (Ball / Characters)") },
 	{ EMU_BTN_HIDE_HUD, Tnop("Toggle Arcade HUD") },
+	{ EMU_BTN_PERF_DIAG, Tnop("Toggle Performance Diagnostics") },
 
 	{ EMU_BTN_NONE, nullptr }
 };

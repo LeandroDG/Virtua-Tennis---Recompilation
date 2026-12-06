@@ -183,6 +183,10 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 				os_notify(config::HideArcadeHud ? i18n::T("Arcade HUD: hidden") : i18n::T("Arcade HUD: shown"), 2000);
 			}
 			break;
+		case EMU_BTN_PERF_DIAG:
+			if (pressed)
+				gui_togglePerfDiag();
+			break;
 		case DC_AXIS_LT:
 			if (port >= 0)
 				lt[port] = pressed ? 0xffff : 0;

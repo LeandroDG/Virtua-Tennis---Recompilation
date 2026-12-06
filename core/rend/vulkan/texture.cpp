@@ -19,6 +19,7 @@
     along with Flycast.  If not, see <https://www.gnu.org/licenses/>.
 */
 #include "texture.h"
+#include "rend/perf_diag.h"
 
 #include <algorithm>
 #include <memory>
@@ -265,6 +266,7 @@ void Texture::SetImage(u32 srcSize, const void *srcData, bool isNew, bool genMip
 
 	static const float scopeColor[4] = { 1.0f, 1.0f, 0.0f, 1.0f };
 	CommandBufferDebugScope _(commandBuffer, "SetImage", scopeColor);
+	perfdiag::accum(perfdiag::TexUpload, srcSize / 1024.0);
 
 	if (!isNew && !needsStaging)
 		setImageLayout(commandBuffer, image.get(), format, mipmapLevels, vk::ImageLayout::eShaderReadOnlyOptimal, vk::ImageLayout::eGeneral);

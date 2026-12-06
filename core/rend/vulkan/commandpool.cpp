@@ -19,6 +19,7 @@
 #include <iterator>
 #include "commandpool.h"
 #include "vulkan_context.h"
+#include "rend/perf_diag.h"
 
 void CommandPool::Init(size_t chainSize)
 {
@@ -65,7 +66,11 @@ void CommandPool::BeginFrame()
 		return;
 	frameStarted = true;
 	index = (index + 1) % chainSize;
-	vk::Result res = device.waitForFences(fences[index].get(), true, UINT64_MAX);
+	vk::Result res;
+	{
+		perfdiag::Scope diag(perfdiag::WaitFrame);
+		res = device.waitForFences(fences[index].get(), true, UINT64_MAX);
+	}
 	if (res != vk::Result::eSuccess)
 		WARN_LOG(RENDERER, "CommandPool::BeginFrame: waitForFences failed %d", (int)res);
 	std::vector<vk::UniqueCommandBuffer>& inFlightBuf = inFlightBuffers[index];

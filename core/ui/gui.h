@@ -54,6 +54,7 @@ void gui_cycleSaveStateSlot(int step);
 void gui_togglePause();
 std::string gui_getCurGameBoxartUrl();
 void gui_takeScreenshot();
+void gui_togglePerfDiag();	// F7: performance diagnostics overlay (rend/perf_diag.h)
 void gui_runOnUiThread(std::function<void()> function);
 
 enum class GuiState {

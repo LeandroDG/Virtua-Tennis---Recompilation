@@ -39,6 +39,7 @@
 #endif
 #include "boxart/boxart.h"
 #include "profiler/fc_profiler.h"
+#include "rend/perf_diag.h"
 #include "hw/naomi/card_reader.h"
 #include "hw/flashrom/nvmem.h"
 #include "oslib/resources.h"
@@ -1444,6 +1445,146 @@ void gui_display_ui()
 		emu.start();
 }
 
+void gui_togglePerfDiag()
+{
+	perfdiag::shown = !perfdiag::shown;
+	os_notify(perfdiag::shown ? T("Performance diagnostics: shown") : T("Performance diagnostics: hidden"), 2000);
+}
+
+// VT_FPS_LOG=<file>: one line per second, for comparing builds from a script:
+// "<ms since the first frame> <fps> <worst frame ms> <mean frame ms> <emulated frames per second>"
+static void perfLogFrame()
+{
+	static const char *path = getenv("VT_FPS_LOG");
+	if (path == nullptr || *path == 0)
+		return;
+	using clk = std::chrono::steady_clock;
+	static FILE *f = nowide::fopen(path, "w");
+	if (f == nullptr)
+		return;
+	static const clk::time_point start = clk::now();
+	static clk::time_point last = start, secStart = start;
+	static int frames = 0;
+	static double worst = 0;
+	static u32 lastMain = MainFrameCount;
+	const clk::time_point now = clk::now();
+	worst = std::max(worst, std::chrono::duration<double, std::milli>(now - last).count());
+	last = now;
+	frames++;
+	const double sec = std::chrono::duration<double, std::milli>(now - secStart).count();
+	if (sec >= 1000.0)
+	{
+		fprintf(f, "%.0f %.1f %.1f %.2f %.1f\n", std::chrono::duration<double, std::milli>(now - start).count(),
+				frames * 1000.0 / sec, worst, sec / frames, (MainFrameCount - lastMain) * 1000.0 / sec);
+		fflush(f);
+		lastMain = MainFrameCount;
+		secStart = now;
+		frames = 0;
+		worst = 0;
+	}
+}
+
+// F7 overlay (rend/perf_diag.h): where the frame time goes, over the last second, 5 seconds and minute
+static void perfDiagDraw()
+{
+	using clk = std::chrono::steady_clock;
+	static clk::time_point last;
+	const clk::time_point now = clk::now();
+	if (!perfdiag::shown)
+	{
+		last = clk::time_point();
+		return;
+	}
+	if (last != clk::time_point())
+	{
+		// (a gap over a second is a pause or a load, not a frame)
+		const double frameMs = std::chrono::duration<double, std::milli>(now - last).count();
+		if (frameMs < 1000.0)
+			perfdiag::add(perfdiag::Frame, frameMs);
+		perfdiag::flushFrame();
+	}
+	last = now;
+
+	ImGui::SetNextWindowPos(ImVec2(insetLeft + uiScaled(8), insetTop + uiScaled(8)));
+	ImGui::SetNextWindowBgAlpha(0.6f);
+	if (!ImGui::Begin("##perfdiag", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs
+			| ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings))
+	{
+		ImGui::End();
+		return;
+	}
+	const ImVec2 display = ImGui::GetIO().DisplaySize;
+	ImGui::Text("%s (F7)  %s  %dx%d", T("Performance diagnostics"), config::RendererType == RenderType::Vulkan ? "Vulkan"
+			: config::RendererType == RenderType::Vulkan_OIT ? "Vulkan OIT" : config::RendererType == RenderType::DirectX11 ? "DirectX 11"
+			: config::RendererType == RenderType::DirectX11_OIT ? "DirectX 11 OIT" : config::RendererType == RenderType::OpenGL_OIT ? "OpenGL OIT"
+			: config::RendererType == RenderType::OpenGL ? "OpenGL" : "DirectX 9", (int)display.x, (int)display.y);
+	static const int spans[] { 1, 5, 60 };
+	if (ImGui::BeginTable("##perfdiagt", 5, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg))
+	{
+		ImGui::TableSetupColumn(T("ms"));
+		ImGui::TableSetupColumn(T("1 s"));
+		ImGui::TableSetupColumn(T("5 s"));
+		ImGui::TableSetupColumn(T("1 min"));
+		ImGui::TableSetupColumn(T("worst 5 s"));
+		ImGui::TableHeadersRow();
+		// fps from the mean frame time; the worst column from the longest frame
+		{
+			perfdiag::Window w[3];
+			for (int i = 0; i < 3; i++)
+				w[i] = perfdiag::window(perfdiag::Frame, spans[i]);
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(T("fps"));
+			for (int i = 0; i < 3; i++)
+			{
+				ImGui::TableNextColumn();
+				if (w[i].n != 0 && w[i].avg > 0)
+					ImGui::Text("%6.1f", 1000.0 / w[i].avg);
+			}
+			ImGui::TableNextColumn();
+			if (w[1].n != 0 && w[1].worst > 0)
+				ImGui::Text("%6.1f", 1000.0 / w[1].worst);
+		}
+		// (some are only measured with Vulkan)
+		const bool vulkan = isVulkan(config::RendererType);
+		auto row = [&](const char *name, perfdiag::Metric m, bool vulkanOnly = false) {
+			if (vulkanOnly && !vulkan)
+				return;
+			perfdiag::Window w[3];
+			for (int i = 0; i < 3; i++)
+				w[i] = perfdiag::window(m, spans[i]);
+			if (w[2].n == 0)
+				return;
+			ImGui::TableNextRow();
+			ImGui::TableNextColumn();
+			ImGui::TextUnformatted(name);
+			for (int i = 0; i < 3; i++)
+			{
+				ImGui::TableNextColumn();
+				if (w[i].n != 0)
+					ImGui::Text("%6.2f", w[i].avg);
+			}
+			ImGui::TableNextColumn();
+			ImGui::Text("%6.2f", w[1].worst);
+		};
+		row(T("Frame"), perfdiag::Frame);
+		row(T("GPU: screen"), perfdiag::GpuScreen);
+		row(T("CPU: parse"), perfdiag::CpuProcess);
+		row(T("  textures"), perfdiag::CpuTex, true);
+		row(T("  smoothing"), perfdiag::CpuSmooth);
+		row(T("CPU: record commands"), perfdiag::CpuRender);
+		row(T("CPU: present"), perfdiag::CpuPresent);
+		row(T("CPU waits for GPU: frame"), perfdiag::WaitFrame, true);
+		row(T("CPU waits for GPU: render to texture"), perfdiag::WaitRtt, true);
+		row(T("Render to texture to VRAM"), perfdiag::RttCopy, true);
+		row(T("Renders to texture (count)"), perfdiag::RttPasses);
+		row(T("  written to VRAM (count)"), perfdiag::RttWritten, true);
+		row(T("Textures uploaded (KB)"), perfdiag::TexUpload, true);
+		ImGui::EndTable();
+	}
+	ImGui::End();
+}
+
 static u64 LastFPSTime;
 static int lastFrameCount = 0;
 static float fps = -1;
@@ -1472,6 +1613,8 @@ void gui_draw_osd()
 {
 	gui_newFrame();
 	ImGui::NewFrame();
+	perfLogFrame();
+	perfDiagDraw();
 
 #ifdef USE_RACHIEVEMENTS
 	if (!achievements::notifier.draw())

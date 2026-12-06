@@ -28,6 +28,8 @@ target_sources(${PROJECT_NAME} PRIVATE
         quad.h
         shaders.cpp
         shaders.h
+        smooth_gpu.cpp
+        smooth_gpu.h
         texture.cpp
         texture.h
         utils.h

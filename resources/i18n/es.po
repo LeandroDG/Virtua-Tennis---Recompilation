@@ -3056,3 +3056,15 @@ msgstr "Avance rápido: activado"
 
 msgid "Fast forward: off"
 msgstr "Avance rápido: desactivado"
+
+msgid "Cycle Smoothing (Ball / Characters)"
+msgstr "Alternar suavizado (pelota / personajes)"
+
+msgid "Smoothing: off"
+msgstr "Suavizado: apagado"
+
+msgid "Smoothing: Round Ball"
+msgstr "Suavizado: pelota redonda"
+
+msgid "Smoothing: Round Ball + Smooth Characters"
+msgstr "Suavizado: pelota redonda + personajes suaves"

@@ -66,6 +66,7 @@ public:
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
 		set_button(EMU_BTN_HIDE_HUD, 63);		// F6
+		set_button(EMU_BTN_SMOOTHING, 61);		// F4
 
 		dirty = false;
 	}
@@ -81,18 +82,24 @@ protected:
 
 	void addDefaultBindings() override
 	{
-		// Mappings saved before this button existed get its default key, once (so the user can unbind
-		// it later), unless the mapping already binds the button or uses that key.
-		if (config::loadBool("input", "HideHudKeyAdded", false))
-			return;
-		config::saveBool("input", "HideHudKeyAdded", true);
-		constexpr u32 key = 63;	// F6
-		if (input_mapper->get_button_code(0, EMU_BTN_HIDE_HUD) == InputMapping::INVALID_CODE
-				&& input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{key, InputMapping::InputDef::InputType::BUTTON}}) == EMU_BTN_NONE)
-		{
-			input_mapper->set_button(EMU_BTN_HIDE_HUD, key);
+		bool added = addDefaultKey("SmoothingKeyAdded", EMU_BTN_SMOOTHING, 61);		// F4
+		added |= addDefaultKey("HideHudKeyAdded", EMU_BTN_HIDE_HUD, 63);		// F6
+		if (added)
 			save_mapping();
-		}
+	}
+
+	// Mappings saved before a button existed get its default key, once (so the user can unbind it
+	// later), unless the mapping already binds the button or uses that key.
+	bool addDefaultKey(const char *flag, DreamcastKey button, u32 key)
+	{
+		if (config::loadBool("input", flag, false))
+			return false;
+		config::saveBool("input", flag, true);
+		if (input_mapper->get_button_code(0, button) != InputMapping::INVALID_CODE
+				|| input_mapper->get_button_id(0, InputMapping::InputSet{InputMapping::InputDef{key, InputMapping::InputDef::InputType::BUTTON}}) != EMU_BTN_NONE)
+			return false;
+		input_mapper->set_button(button, key);
+		return true;
 	}
 
 	void refreshName() override

@@ -156,6 +156,19 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 				os_notify(config::HideArcadeHud ? i18n::T("Arcade HUD: hidden") : i18n::T("Arcade HUD: shown"), 2000);
 			}
 			break;
+		case EMU_BTN_SMOOTHING:
+			// off -> Round Ball -> Round Ball + Smooth Characters -> off
+			if (pressed)
+			{
+				const int state = config::SmoothCharacters ? 2 : config::SmoothModels ? 1 : 0;
+				const int next = (state + 1) % 3;
+				config::SmoothModels = next >= 1;
+				config::SmoothCharacters = next == 2;
+				static const char *const names[] { Tnop("Smoothing: off"), Tnop("Smoothing: Round Ball"),
+					Tnop("Smoothing: Round Ball + Smooth Characters") };
+				os_notify(i18n::T(names[next]), 2000);
+			}
+			break;
 		case DC_AXIS_LT:
 			if (port >= 0)
 				lt[port] = pressed ? 0xffff : 0;

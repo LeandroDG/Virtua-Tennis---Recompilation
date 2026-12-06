@@ -168,6 +168,7 @@ layout (push_constant) uniform pushBlock
 	ivec4 blend_mode0;
 	float trilinearAlpha;
 	float palette_index;
+	float depthTieBias;
 
 	// two volume mode
 	ivec4 blend_mode1;
@@ -194,7 +195,7 @@ layout (set = 0, binding = 6) uniform sampler2D palette;
 #if PASS == PASS_COLOR
 layout (input_attachment_index = 0, set = 0, binding = 4) uniform usubpassInput shadow_stencil;
 #endif
-#if PASS == PASS_OIT
+#if PASS == PASS_OIT || PASS == PASS_COLOR
 layout (input_attachment_index = 0, set = 0, binding = 5) uniform subpassInput DepthTex;
 #endif
 
@@ -217,6 +218,20 @@ void main()
 {
 	setFragDepth(vtx_uv.z);
 
+	#if PASS == PASS_COLOR
+		// Depth ties (see rend/depth_tie.h): a fragment this close to the final depth of the depth pass
+		// takes exactly that depth (bias > 0), or a depth just below it that grows with its brightness (bias < 0),
+		// so the depth compare resolves coplanar polygons by draw order or by brightness
+		float passDepth = 0.0;
+		bool depthTie = false;
+		if (pushConstants.depthTieBias != 0.0)
+		{
+			passDepth = subpassLoad(DepthTex).r;
+			depthTie = abs(gl_FragDepth - passDepth) <= abs(pushConstants.depthTieBias);
+			if (depthTie)
+				gl_FragDepth = passDepth;
+		}
+	#endif
 	#if PASS == PASS_OIT
 		// Manual depth testing
 		float frontDepth = subpassLoad(DepthTex).r;
@@ -368,6 +383,8 @@ void main()
 	//color.rgb = vec3(vtx_uv.z * uniformBuffer.sp_FOG_DENSITY / 128.0);
 	
 	#if PASS == PASS_COLOR 
+		if (depthTie && pushConstants.depthTieBias < 0.0)
+			gl_FragDepth = passDepth + pushConstants.depthTieBias * (1.0 - clamp(dot(color.rgb, vec3(0.299, 0.587, 0.114)), 0.0, 1.0));
 		FragColor = color;
 	#elif PASS == PASS_OIT
 		ivec2 coords = ivec2(gl_FragCoord.xy);

@@ -25,6 +25,7 @@
 #include "oit_buffer.h"
 #include "../texture.h"
 #include "../desc_set.h"
+#include "rend/depth_tie.h"
 
 #include <glm/glm.hpp>
 #include <unordered_map>
@@ -61,7 +62,8 @@ public:
 		glm::ivec4 blend_mode0;	// Only using 2 elements but easier for std140
 		float trilinearAlpha;
 		float palette_index;
-		int _pad[2];
+		float depthTieBias;	// colour pass depth tie test, see rend/depth_tie.h (0: off)
+		int _pad;
 
 		// two volume mode
 		glm::ivec4 blend_mode1;	// Only using 2 elements but easier for std140
@@ -266,6 +268,22 @@ private:
 
 	SamplerManager* samplerManager;
 };
+
+// Depth tie bias, at least two depth steps when the depth format is 16-bit
+inline float vkDepthTieBias()
+{
+	const float bias = depthTieBias();
+	if (bias > 0.f && VulkanContext::Instance()->GetDepthFormat() == vk::Format::eD16UnormS8Uint)
+		return std::max(bias, 2.f / 65535.f);
+	return bias;
+}
+
+// Opaque/punch-through polygons drawn in the colour pass with the depth tie test (see rend/depth_tie.h)
+inline bool depthTieUsed(u32 listType, Pass pass, const PolyParam& pp)
+{
+	return pass == Pass::Color && listType != ListType_Translucent && depthTieBias() > 0.f
+			&& depthTieApplies(listType == ListType_Punch_Through ? 6 : pp.isp.DepthMode);
+}
 
 class OITPipelineManager
 {

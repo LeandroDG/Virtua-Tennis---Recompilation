@@ -67,6 +67,7 @@ struct gl4PipelineShader
 	GLint shading_instr;
 	GLint fog_control;
 	GLint trilinear_alpha;
+	GLint depth_tie_bias;
 	GLint fog_clamp_min, fog_clamp_max;
 	GLint ndcMat;
 	GLint palette_index;
@@ -212,6 +213,8 @@ void checkOverflowAndReset();
 
 extern GLuint stencilTexId;
 extern GLuint depthTexId;
+extern GLuint depthPassTexId;
+extern GLuint depthPassFbo;
 extern GLuint opaqueTexId[2];
 extern GLuint geom_fbo[2];
 extern GLuint texSamplers[2];

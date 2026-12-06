@@ -27,7 +27,14 @@ BufferData::BufferData(vk::DeviceSize size, vk::BufferUsageFlags usage, vk::Memo
 	VulkanContext *context = VulkanContext::Instance();
 	buffer = context->GetDevice().createBufferUnique(vk::BufferCreateInfo(vk::BufferCreateFlags(), size, usage));
 	VmaAllocationCreateInfo allocInfo {};
-	if (propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)
+	if ((propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal) && (propertyFlags & vk::MemoryPropertyFlagBits::eHostVisible))
+	{
+		// Mapped and preferably in video memory (the BAR window), where the GPU reads it at full speed.
+		// Without such memory (or with it full) VMA picks host memory.
+		allocInfo.requiredFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+		allocInfo.preferredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+	}
+	else if (propertyFlags & vk::MemoryPropertyFlagBits::eDeviceLocal)
 	{
 		allocInfo.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	}

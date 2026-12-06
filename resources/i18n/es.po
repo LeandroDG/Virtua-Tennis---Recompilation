@@ -3121,6 +3121,9 @@ msgstr "  escritos a VRAM (cantidad)"
 msgid "Textures uploaded (KB)"
 msgstr "Texturas subidas (KB)"
 
+msgid "Below 1 GB some scenes may show garbage at high resolutions (e.g. the Virtua Tennis intro)."
+msgstr "Con menos de 1 GB algunas escenas pueden verse con basura a resoluciones altas (por ejemplo, la intro de Virtua Tennis)."
+
 #, c-format
 msgid "State saved to slot %d"
 msgstr "Estado guardado en la ranura %d"

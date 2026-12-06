@@ -462,6 +462,7 @@ void termGLCommon()
 	os_VideoRoutingTermGL();
 #endif
 	gl.quadDrawer.reset();
+	termHiresRtt();
 
 	// palette, fog
 	glcache.DeleteTextures(1, &fogTextureId);

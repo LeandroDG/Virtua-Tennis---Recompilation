@@ -605,6 +605,18 @@ void DX11Renderer::displayFramebuffer()
 	x += shiftX;
 	y += shiftY;
 	deviceContext->OMSetBlendState(blendStates.getState(false), nullptr, 0xffffffff);
+#ifdef VNBA_PRODUCT
+	// Supersampling: the frame is larger than the picture on screen, average each pixel's area
+	const float ratioX = (float)width / (outwidth - 2 * dx);
+	const float ratioY = (float)height / (outheight - 2 * dy);
+	if (!config::Rotate90 && width > 0 && height > 0 && (ratioX > 1.05f || ratioY > 1.05f))
+	{
+		const float params[4] { 1.f / width, 1.f / height, std::max(ratioX, 1.f), std::max(ratioY, 1.f) };
+		quad->draw(fbTextureView, samplers->getSampler(true), params, x, y, w, h, false, false,
+				shaders->getQuadDownsamplePixelShader());
+	}
+	else
+#endif
 	if (config::Fxaa && width > 0 && height > 0)
 	{
 		const float texel[4] { 1.f / width, 1.f / height, 0.f, 0.f };

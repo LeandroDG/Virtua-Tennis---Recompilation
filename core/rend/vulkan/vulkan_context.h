@@ -272,6 +272,10 @@ private:
 	std::unique_ptr<QuadPipeline> quadRotatePipeline;
 	std::unique_ptr<QuadDrawer> quadDrawer;
 	std::unique_ptr<QuadDrawer> quadRotateDrawer;
+#ifdef VNBA_PRODUCT
+	std::unique_ptr<QuadPipeline> quadDownsamplePipeline;
+	std::unique_ptr<QuadDrawer> quadDownsampleDrawer;
+#endif
 	std::unique_ptr<ShaderManager> shaderManager;
 
 	vk::ImageView lastFrameView;

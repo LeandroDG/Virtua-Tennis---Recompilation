@@ -75,16 +75,16 @@ public:
 		VkMemoryPropertyFlags flags;
 		vmaGetMemoryTypeProperties(allocator, allocInfo.memoryType, &flags);
 		if ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
-			vmaInvalidateAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
+			vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
 		return p;
 	}
-	// Makes GPU writes visible to a mapping kept open (host cached, not coherent memory)
+	// Makes GPU writes visible to a mapping kept open (not coherent memory)
 	void InvalidateMemory() const
 	{
 		VkMemoryPropertyFlags flags;
 		vmaGetMemoryTypeProperties(allocator, allocInfo.memoryType, &flags);
-		if ((flags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT) && (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
-			vmaInvalidateAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
+		if ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
+			vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
 	}
 	void UnmapMemory() const
 	{
@@ -93,7 +93,7 @@ public:
 		VkMemoryPropertyFlags flags;
 		vmaGetMemoryTypeProperties(allocator, allocInfo.memoryType, &flags);
 		if ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) == 0)
-			vmaFlushAllocation(allocator, allocation, allocInfo.offset, allocInfo.size);
+			vmaFlushAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
 		vmaUnmapMemory(allocator, allocation);
 	}
 

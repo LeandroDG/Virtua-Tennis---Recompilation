@@ -231,8 +231,9 @@ static constexpr Mapping dcButtons_src[] = {
 	{ EMU_BTN_PREVSLOT, Tnop("Previous Save State Slot") },
 	{ EMU_BTN_BYPASS_KB, Tnop("Bypass Emulated Keyboard") },
 	{ EMU_BTN_SCREENSHOT, Tnop("Save Screenshot") },
-	{ EMU_BTN_HIDE_HUD, Tnop("Toggle Arcade HUD") },
+	{ EMU_BTN_HDTEXTURES, Tnop("Toggle HD Textures") },
 	{ EMU_BTN_SMOOTHING, Tnop("Cycle Smoothing (Ball / Characters)") },
+	{ EMU_BTN_HIDE_HUD, Tnop("Toggle Arcade HUD") },
 
 	{ EMU_BTN_NONE, nullptr }
 };
@@ -293,8 +294,9 @@ static constexpr Mapping arcadeButtons_src[] = {
 	{ EMU_BTN_PREVSLOT, Tnop("Previous Save State Slot") },
 	{ EMU_BTN_BYPASS_KB, Tnop("Bypass Emulated Keyboard") },
 	{ EMU_BTN_SCREENSHOT, Tnop("Save Screenshot") },
-	{ EMU_BTN_HIDE_HUD, Tnop("Toggle Arcade HUD") },
+	{ EMU_BTN_HDTEXTURES, Tnop("Toggle HD Textures") },
 	{ EMU_BTN_SMOOTHING, Tnop("Cycle Smoothing (Ball / Characters)") },
+	{ EMU_BTN_HIDE_HUD, Tnop("Toggle Arcade HUD") },
 
 	{ EMU_BTN_NONE, nullptr }
 };

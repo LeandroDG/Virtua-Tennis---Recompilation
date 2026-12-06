@@ -24,6 +24,8 @@
 #include "emulator.h"
 #include "hw/maple/maple_devs.h"
 #include "mouse.h"
+#include "hw/pvr/Renderer_if.h"
+#include "rend/CustomTexture.h"
 #include "cfg/option.h"
 #include "oslib/oslib.h"
 #include "oslib/i18n.h"
@@ -149,12 +151,17 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 			if (pressed)
 				gui_takeScreenshot();
 			break;
-		case EMU_BTN_HIDE_HUD:
-			if (pressed)
+		case EMU_BTN_HDTEXTURES:
+			if (!pressed)
+				break;
+			if (custom_texture.enabled())
 			{
-				config::HideArcadeHud = !config::HideArcadeHud;
-				os_notify(config::HideArcadeHud ? i18n::T("Arcade HUD: hidden") : i18n::T("Arcade HUD: shown"), 2000);
+				custom_texture.toggleSuspended();
+				rend_resetTextureCache();
+				os_notify(custom_texture.isSuspended() ? i18n::T("HD textures: off") : i18n::T("HD textures: on"), 2000);
 			}
+			else
+				os_notify(i18n::T("HD textures: not loaded"), 3000, i18n::T("Turn on Load Custom Textures in Video settings"));
 			break;
 		case EMU_BTN_SMOOTHING:
 			// off -> Round Ball -> Round Ball + Smooth Characters -> off
@@ -167,6 +174,13 @@ bool GamepadDevice::handleButtonInput(int port, DreamcastKey key, bool pressed)
 				static const char *const names[] { Tnop("Smoothing: off"), Tnop("Smoothing: Round Ball"),
 					Tnop("Smoothing: Round Ball + Smooth Characters") };
 				os_notify(i18n::T(names[next]), 2000);
+			}
+			break;
+		case EMU_BTN_HIDE_HUD:
+			if (pressed)
+			{
+				config::HideArcadeHud = !config::HideArcadeHud;
+				os_notify(config::HideArcadeHud ? i18n::T("Arcade HUD: hidden") : i18n::T("Arcade HUD: shown"), 2000);
 			}
 			break;
 		case DC_AXIS_LT:

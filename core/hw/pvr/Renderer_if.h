@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include "types.h"
 #include "ta_ctx.h"
 #include "emulator.h"
@@ -25,6 +26,7 @@ void rend_serialize(Serializer& ser);
 void rend_deserialize(Deserializer& deser);
 static void rend_updatePalette();
 static void rend_updateFogTable();
+static void rend_resetTextureCache();
 
 struct FramebufferInfo
 {
@@ -79,7 +81,7 @@ struct Renderer
 	virtual BaseTextureCacheData *GetTexture(TSP tsp, TCW tcw, int area = 0) { return nullptr; }
 
 protected:
-	bool resetTextureCache = false;
+	std::atomic<bool> resetTextureCache { false };
 	bool clearLastFrame = false;
 	bool updatePalette = true;
 	bool updateFogTable = true;
@@ -95,6 +97,7 @@ private:
 			renderer->clearLastFrame = true;
 	}
 	friend void rend_updatePalette();
+	friend void rend_resetTextureCache();
 	friend void rend_updateFogTable();
 };
 
@@ -112,6 +115,10 @@ static inline void rend_updatePalette() {
 static inline void rend_updateFogTable() {
 	if (renderer != nullptr)
 		renderer->updateFogTable = true;
+}
+static inline void rend_resetTextureCache() {
+	if (renderer != nullptr)
+		renderer->resetTextureCache = true;
 }
 
 class RendererException : public FlycastException

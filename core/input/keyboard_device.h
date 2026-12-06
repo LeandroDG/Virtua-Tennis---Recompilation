@@ -65,8 +65,9 @@ public:
 		set_button(DC_AXIS_RIGHT, 15);			// L
 		set_button(DC_BTN_D, 4);				// Q (Coin)
 		set_button(EMU_BTN_SCREENSHOT, 69);		// F12
-		set_button(EMU_BTN_HIDE_HUD, 63);		// F6
+		set_button(EMU_BTN_HDTEXTURES, 67);		// F10
 		set_button(EMU_BTN_SMOOTHING, 61);		// F4
+		set_button(EMU_BTN_HIDE_HUD, 63);		// F6
 
 		dirty = false;
 	}
@@ -82,7 +83,8 @@ protected:
 
 	void addDefaultBindings() override
 	{
-		bool added = addDefaultKey("SmoothingKeyAdded", EMU_BTN_SMOOTHING, 61);		// F4
+		bool added = addDefaultKey("HdTexturesKeyAdded", EMU_BTN_HDTEXTURES, 67);	// F10
+		added |= addDefaultKey("SmoothingKeyAdded", EMU_BTN_SMOOTHING, 61);		// F4
 		added |= addDefaultKey("HideHudKeyAdded", EMU_BTN_HIDE_HUD, 63);		// F6
 		if (added)
 			save_mapping();

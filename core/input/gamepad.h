@@ -58,8 +58,9 @@ enum DreamcastKey
 	EMU_BTN_BYPASS_KB,
 	EMU_BTN_SCREENSHOT,
 	EMU_BTN_SRVMODE,		// used internally by virtual gamepad
-	EMU_BTN_HIDE_HUD,	// toggles Hide arcade HUD
+	EMU_BTN_HDTEXTURES,	// toggle custom (HD) textures
 	EMU_BTN_SMOOTHING,	// cycles Round Ball / Smooth Characters
+	EMU_BTN_HIDE_HUD,	// toggles Hide arcade HUD
 
 	// Real axes
 	DC_AXIS_TRIGGERS	= 0x1000000,
